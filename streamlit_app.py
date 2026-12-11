@@ -13,8 +13,7 @@ cuando los datos ya vienen estructurados de un formulario.
 
 Correr con: streamlit run streamlit_app.py
 """
-from collections import Counter
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pandas as pd
 import streamlit as st
@@ -26,7 +25,7 @@ from data.exercise_goals import fetch_exercise_goals
 from data.exercise_logs import fetch_exercise_history, fetch_sessions
 from data.reminders import fetch_reminders
 from date_utils import today_in_argentina
-from tools.exercise_tools import log_exercise
+from tools.exercise_tools import delete_exercise_session, log_exercise, update_exercise_session
 
 st.set_page_config(page_title="Gym Agent", page_icon="🏋️")
 
@@ -335,23 +334,113 @@ def render_history_tab():
         st.info("No hay registros en ese rango.")
         return
 
-    if filter_mode == "Últimos días":
-        day_counts = Counter(session["date"] for session in sessions)
-        chart_df = pd.DataFrame(
-            {"Ejercicios registrados": list(day_counts.values())},
-            index=pd.to_datetime(list(day_counts.keys())),
-        ).sort_index()
-        st.bar_chart(chart_df)
-
-    rows = []
     for session in sessions:
-        for labeled in _rows_with_serie_labels(session["sets"]):
-            row = {"Fecha": session["date"]}
-            if show_exercise_column:
-                row["Ejercicio"] = session["exercise"]
-            row.update(labeled)
-            rows.append(row)
-    st.dataframe(rows, use_container_width=True, hide_index=True)
+        _render_session_card(session, show_exercise_column)
+
+
+def _session_has_dropset(labeled_rows: list[dict]) -> bool:
+    return any(r["Escalón"] > 1 for r in labeled_rows)
+
+
+def _render_session_card(session: dict, show_exercise: bool):
+    session_id = session["session_id"]
+    labeled_rows = _rows_with_serie_labels(session["sets"])
+    has_dropset = _session_has_dropset(labeled_rows)
+
+    header = session["date"]
+    if show_exercise:
+        header += f" — {session['exercise']}"
+
+    editing_key = f"history_editing_{session_id}"
+    confirm_key = f"history_confirm_delete_{session_id}"
+
+    with st.container(border=True):
+        st.markdown(f"**{header}**")
+        st.dataframe(labeled_rows, use_container_width=True, hide_index=True)
+
+        if st.session_state.get(confirm_key):
+            st.warning("¿Seguro que querés borrar este registro? No se puede deshacer.")
+            col_yes, col_no = st.columns(2)
+            with col_yes:
+                if st.button("Sí, borrar", key=f"history_confirm_yes_{session_id}", type="primary"):
+                    delete_exercise_session.invoke({"session_id": session_id})
+                    st.session_state.pop(confirm_key, None)
+                    st.rerun()
+            with col_no:
+                if st.button("Cancelar", key=f"history_confirm_no_{session_id}"):
+                    st.session_state.pop(confirm_key, None)
+                    st.rerun()
+            return
+
+        if st.session_state.get(editing_key):
+            _render_session_edit_form(session, labeled_rows, editing_key)
+            return
+
+        col_edit, col_delete = st.columns(2)
+        with col_edit:
+            if has_dropset:
+                st.caption(
+                    "Esta serie es un dropset: para editarla, borrala y "
+                    "volvé a cargarla desde 'Cargar rutina'."
+                )
+            elif st.button("✏️ Editar", key=f"history_edit_{session_id}"):
+                st.session_state[editing_key] = True
+                st.rerun()
+        with col_delete:
+            if st.button("🗑️ Borrar", key=f"history_delete_{session_id}"):
+                st.session_state[confirm_key] = True
+                st.rerun()
+
+
+def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_key: str):
+    session_id = session["session_id"]
+
+    exercise_name = st.text_input(
+        "Ejercicio", value=session["exercise"], key=f"history_edit_exercise_{session_id}"
+    )
+    edit_date = st.date_input(
+        "Fecha",
+        value=date.fromisoformat(session["date"]),
+        key=f"history_edit_date_{session_id}",
+    )
+    edited_df = st.data_editor(
+        pd.DataFrame([{"Peso (kg)": r["Peso (kg)"], "Reps": r["Reps"]} for r in labeled_rows]),
+        num_rows="dynamic",
+        use_container_width=True,
+        key=f"history_edit_sets_{session_id}",
+        column_config={
+            "Peso (kg)": st.column_config.NumberColumn("Peso (kg)", min_value=0.0, step=0.5),
+            "Reps": st.column_config.NumberColumn("Reps", min_value=1, step=1),
+        },
+    )
+
+    col_save, col_cancel = st.columns(2)
+    with col_save:
+        if st.button("Guardar cambios", key=f"history_save_{session_id}", type="primary"):
+            if not exercise_name or not exercise_name.strip():
+                st.error("El ejercicio no puede quedar vacío.")
+                return
+            new_sets = _parse_stage_rows(edited_df)
+            if not new_sets:
+                st.error("Agregá al menos una serie con reps y/o peso.")
+                return
+            result = update_exercise_session.invoke(
+                {
+                    "session_id": session_id,
+                    "exercise": exercise_name.strip(),
+                    "date": edit_date.isoformat(),
+                    "sets": new_sets,
+                }
+            )
+            if result.startswith("No se pudo"):
+                st.error(result)
+                return
+            st.session_state.pop(editing_key, None)
+            st.rerun()
+    with col_cancel:
+        if st.button("Cancelar", key=f"history_cancel_{session_id}"):
+            st.session_state.pop(editing_key, None)
+            st.rerun()
 
 
 def render_goals_tab():
