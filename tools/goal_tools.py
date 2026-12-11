@@ -8,14 +8,16 @@ analizar progreso ("¿cómo vengo con mi objetivo de X?") no hay una tool
 de análisis dedicada -- el LLM combina list_exercise_goals con
 get_exercise_history (tools/exercise_tools.py) y razona sobre ambas.
 
-Regla de negocio (en código, no en el prompt): exercise, target_weight_kg
-y target_reps son obligatorios; target_weight_kg y target_reps deben
-ser estrictamente mayores a 0 (objetivos de repeticiones sin peso, como
-dominadas sin lastre, no están soportados en V4.1). target_date es
-opcional, YYYY-MM-DD estricto. Solo puede haber un objetivo ACTIVO por
-ejercicio (case-insensitive) -- garantizado en código (chequeo previo a
-create/update) y también por un índice único parcial en data/db.py
-como respaldo a nivel de base de datos.
+Regla de negocio (en código, no en el prompt): exercise y target_reps
+son obligatorios; target_reps debe ser estrictamente mayor a 0.
+target_weight_kg es opcional -- None significa "objetivo de reps sin
+peso" (ej. dominadas a peso corporal), el mismo criterio que ya usa
+weight_kg en log_exercise para series reales; si se da, debe ser
+estrictamente mayor a 0. target_date es opcional, YYYY-MM-DD estricto.
+Solo puede haber un objetivo ACTIVO por ejercicio (case-insensitive) --
+garantizado en código (chequeo previo a create/update) y también por
+un índice único parcial en data/db.py como respaldo a nivel de base
+de datos.
 
 goal_id es un identificador interno (expuesto por list_exercise_goals
 para que el LLM lo use en update/delete); el usuario nunca debería
@@ -57,35 +59,39 @@ def _validate_iso_date(date: str) -> str | None:
 
 def _format_goal(
     exercise: str,
-    target_weight_kg: float,
+    target_weight_kg: float | None,
     target_reps: int,
     target_date: str | None,
     is_active: bool = True,
 ) -> str:
+    weight_part = f"{target_weight_kg} kg x " if target_weight_kg is not None else ""
     date_part = f" (fecha objetivo: {target_date})" if target_date else ""
     status_part = "" if is_active else " [inactivo]"
-    return f"{exercise}: {target_weight_kg} kg x {target_reps} reps{date_part}{status_part}"
+    return f"{exercise}: {weight_part}{target_reps} reps{date_part}{status_part}"
 
 
 @tool
 def create_exercise_goal(
     exercise: str,
-    target_weight_kg: float,
     target_reps: int,
+    target_weight_kg: float | None = None,
     target_date: str | None = None,
 ) -> str:
     """Crea un objetivo de rendimiento para un ejercicio.
 
-    target_weight_kg y target_reps son obligatorios y deben ser
-    estrictamente mayores a 0. target_date es opcional, en formato
-    YYYY-MM-DD. Solo puede existir un objetivo activo por ejercicio: si
-    ya existe uno, esta tool lo rechaza en vez de reemplazarlo -- para
-    modificar un objetivo existente hay que usar update_exercise_goal.
+    target_reps es obligatorio y debe ser estrictamente mayor a 0.
+    target_weight_kg es opcional: omitilo para ejercicios de peso
+    corporal sin carga adicional (ej. dominadas, flexiones); si se da,
+    debe ser estrictamente mayor a 0. target_date es opcional, en
+    formato YYYY-MM-DD. Solo puede existir un objetivo activo por
+    ejercicio: si ya existe uno, esta tool lo rechaza en vez de
+    reemplazarlo -- para modificar un objetivo existente hay que usar
+    update_exercise_goal.
     """
     if not exercise or not exercise.strip():
         return "No se pudo crear el objetivo: falta el nombre del ejercicio."
 
-    if target_weight_kg <= 0:
+    if target_weight_kg is not None and target_weight_kg <= 0:
         return "No se pudo crear el objetivo: 'target_weight_kg' debe ser mayor a 0."
 
     if target_reps <= 0:
@@ -146,6 +152,7 @@ def update_exercise_goal(
     goal_id: int,
     exercise: str | None = None,
     target_weight_kg: float | None = None,
+    clear_target_weight_kg: bool = False,
     target_reps: int | None = None,
     target_date: str | None = None,
     clear_target_date: bool = False,
@@ -154,10 +161,12 @@ def update_exercise_goal(
     """Actualiza un objetivo existente, identificado por su goal_id interno (obtenido de list_exercise_goals).
 
     Solo se modifican los campos provistos explícitamente; los que se
-    omiten (None) permanecen sin cambios. Para 'target_date': omitirlo
-    preserva el valor actual; darle un valor YYYY-MM-DD lo establece o
-    cambia; para BORRAR una fecha ya puesta, usar clear_target_date=True
-    sin proveer target_date en la misma llamada (proveer ambos a la vez
+    omiten (None) permanecen sin cambios. Para 'target_weight_kg' y
+    'target_date' aplica la misma lógica: omitirlo preserva el valor
+    actual; darle un valor lo establece o cambia; para BORRARLO (ej.
+    convertir un objetivo con peso en uno de peso corporal) usar
+    clear_target_weight_kg=True / clear_target_date=True sin proveer el
+    valor correspondiente en la misma llamada (proveer ambos a la vez
     se rechaza). Si el cambio resultante (ej. renombrar 'exercise' o
     reactivar con is_active=True) chocaría con otro objetivo activo
     existente para el mismo ejercicio, se rechaza sin modificar nada.
@@ -175,8 +184,18 @@ def update_exercise_goal(
     if target_reps is not None and target_reps <= 0:
         return "No se pudo actualizar: 'target_reps' debe ser mayor a 0."
 
+    if target_weight_kg is not None and clear_target_weight_kg:
+        return "No se pudo actualizar: no se puede indicar 'target_weight_kg' y 'clear_target_weight_kg' al mismo tiempo."
+
     if target_date is not None and clear_target_date:
         return "No se pudo actualizar: no se puede indicar 'target_date' y 'clear_target_date' al mismo tiempo."
+
+    if clear_target_weight_kg:
+        resolved_target_weight_kg = None
+    elif target_weight_kg is not None:
+        resolved_target_weight_kg = target_weight_kg
+    else:
+        resolved_target_weight_kg = goal["target_weight_kg"]
 
     if clear_target_date:
         resolved_target_date = None
@@ -188,9 +207,6 @@ def update_exercise_goal(
         resolved_target_date = goal["target_date"]
 
     resolved_exercise = exercise.strip() if exercise is not None else goal["exercise"]
-    resolved_target_weight_kg = (
-        target_weight_kg if target_weight_kg is not None else goal["target_weight_kg"]
-    )
     resolved_target_reps = target_reps if target_reps is not None else goal["target_reps"]
     resolved_is_active = is_active if is_active is not None else goal["is_active"]
 

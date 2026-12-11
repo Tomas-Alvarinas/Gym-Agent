@@ -135,6 +135,26 @@ def test_create_exercise_goal_duplicate_active_rejected():
     assert "105" not in listing
 
 
+def test_create_exercise_goal_without_weight_is_bodyweight_goal():
+    from tools.goal_tools import create_exercise_goal
+
+    result = create_exercise_goal.invoke({"exercise": "Dominadas", "target_reps": 20})
+    assert "Objetivo creado" in result
+    assert "Dominadas: 20 reps" in result
+    assert "kg" not in result
+
+
+def test_create_exercise_goal_explicit_null_weight_is_bodyweight_goal():
+    from tools.goal_tools import create_exercise_goal
+
+    result = create_exercise_goal.invoke(
+        {"exercise": "Flexiones", "target_reps": 50, "target_weight_kg": None}
+    )
+    assert "Objetivo creado" in result
+    assert "Flexiones: 50 reps" in result
+    assert "kg" not in result
+
+
 # --- list_exercise_goals -----------------------------------------------
 
 
@@ -381,6 +401,89 @@ def test_update_exercise_goal_clear_target_date_on_already_null_is_noop():
 
     listing = list_exercise_goals.invoke({})
     assert "fecha objetivo" not in listing
+
+
+# --- update_exercise_goal: target_weight_kg (mismo patron que target_date) --
+
+
+def test_update_exercise_goal_sets_target_weight_kg_on_bodyweight_goal():
+    from tools.goal_tools import create_exercise_goal, list_exercise_goals, update_exercise_goal
+
+    create_exercise_goal.invoke({"exercise": "Dominadas", "target_reps": 20})
+    goal_id = _extract_goal_id(list_exercise_goals.invoke({}))
+
+    result = update_exercise_goal.invoke({"goal_id": goal_id, "target_weight_kg": 5})
+    assert "actualizado" in result
+    assert "5.0 kg" in result
+
+    listing = list_exercise_goals.invoke({})
+    assert "5.0 kg x 20 reps" in listing
+
+
+def test_update_exercise_goal_without_target_weight_kg_preserves_it():
+    from tools.goal_tools import create_exercise_goal, list_exercise_goals, update_exercise_goal
+
+    create_exercise_goal.invoke(
+        {"exercise": "Press banca", "target_weight_kg": 100, "target_reps": 8}
+    )
+    goal_id = _extract_goal_id(list_exercise_goals.invoke({}))
+
+    # Actualiza otro campo, sin mencionar target_weight_kg ni clear_target_weight_kg.
+    update_exercise_goal.invoke({"goal_id": goal_id, "target_reps": 6})
+
+    listing = list_exercise_goals.invoke({})
+    assert "100.0 kg" in listing
+    assert "6 reps" in listing
+
+
+def test_update_exercise_goal_clear_target_weight_kg_removes_it():
+    from tools.goal_tools import create_exercise_goal, list_exercise_goals, update_exercise_goal
+
+    create_exercise_goal.invoke(
+        {"exercise": "Press banca", "target_weight_kg": 100, "target_reps": 8}
+    )
+    goal_id = _extract_goal_id(list_exercise_goals.invoke({}))
+
+    result = update_exercise_goal.invoke({"goal_id": goal_id, "clear_target_weight_kg": True})
+    assert "actualizado" in result
+    assert "kg" not in result
+    assert "8 reps" in result
+
+    listing = list_exercise_goals.invoke({})
+    assert "Press banca: 8 reps" in listing
+
+
+def test_update_exercise_goal_target_weight_kg_and_clear_together_is_rejected():
+    from tools.goal_tools import create_exercise_goal, list_exercise_goals, update_exercise_goal
+
+    create_exercise_goal.invoke(
+        {"exercise": "Press banca", "target_weight_kg": 100, "target_reps": 8}
+    )
+    goal_id = _extract_goal_id(list_exercise_goals.invoke({}))
+
+    result = update_exercise_goal.invoke(
+        {"goal_id": goal_id, "target_weight_kg": 105, "clear_target_weight_kg": True}
+    )
+    assert "No se pudo actualizar" in result
+
+    # No debe haber cambiado nada: sigue el peso original.
+    listing = list_exercise_goals.invoke({})
+    assert "100.0 kg" in listing
+    assert "105" not in listing
+
+
+def test_update_exercise_goal_clear_target_weight_kg_on_already_null_is_noop():
+    from tools.goal_tools import create_exercise_goal, list_exercise_goals, update_exercise_goal
+
+    create_exercise_goal.invoke({"exercise": "Dominadas", "target_reps": 20})
+    goal_id = _extract_goal_id(list_exercise_goals.invoke({}))
+
+    result = update_exercise_goal.invoke({"goal_id": goal_id, "clear_target_weight_kg": True})
+    assert "actualizado" in result
+    assert "No se pudo" not in result
+
+    listing = list_exercise_goals.invoke({})
+    assert "Dominadas: 20 reps" in listing
 
 
 # --- delete_exercise_goal -----------------------------------------------

@@ -1,6 +1,10 @@
-"""Prueba de la migración idempotente que agrega reminders.last_triggered_at
-a una DB creada por una versión anterior (V3.1, antes de que esa columna
-existiera). Usa un archivo SQLite temporal propio -- nunca toca
+"""Pruebas de las migraciones idempotentes de data/db.py:
+
+1. reminders.last_triggered_at (V3.1 -> V3.2): agregar una columna.
+2. exercise_goals.target_weight_kg NOT NULL -> nullable (V4.1 -> V4.2):
+   aflojar un constraint existente.
+
+Ambas usan un archivo SQLite temporal propio -- nunca tocan
 data/gym_agent.db.
 """
 import sqlite3
@@ -27,6 +31,24 @@ CREATE TABLE IF NOT EXISTS reminders (
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
+"""
+
+# Schema literal de V4.1: exercise_goals tal como la creaba data/db.py
+# antes de permitir target_weight_kg nulo (objetivos de peso corporal).
+_V4_1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS exercise_goals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exercise TEXT NOT NULL,
+    target_weight_kg REAL NOT NULL,
+    target_reps INTEGER NOT NULL,
+    target_date TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_goal_per_exercise
+ON exercise_goals(exercise COLLATE NOCASE)
+WHERE is_active = 1;
 """
 
 
@@ -123,6 +145,131 @@ def test_migration_is_noop_on_a_fresh_v3_2_database():
         try:
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
             assert "last_triggered_at" in columns
+        finally:
+            conn.close()
+
+
+def _make_v4_1_db_with_existing_goal(db_path: Path) -> int:
+    """Crea un archivo SQLite con el schema viejo de exercise_goals
+    (target_weight_kg NOT NULL) y un objetivo insertado directamente,
+    simulando datos reales preexistentes de un usuario (incluido el
+    caso real que motivo este cambio: un valor de peso "inventado"
+    como placeholder para un ejercicio de peso corporal). Devuelve el
+    id del objetivo insertado.
+    """
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(_V4_1_SCHEMA)
+        cursor = conn.execute(
+            "INSERT INTO exercise_goals "
+            "(exercise, target_weight_kg, target_reps, target_date, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("Dominadas", 1, 8, None, 1, "2026-09-20T10:00:00-03:00"),
+        )
+        conn.commit()
+        goal_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return goal_id
+
+
+def test_exercise_goals_weight_migration_relaxes_constraint_preserves_data_and_is_idempotent():
+    from data.db import get_connection
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = Path(tmp_dir) / "v4_1_legacy.db"
+        goal_id = _make_v4_1_db_with_existing_goal(db_path)
+
+        # Confirmamos el punto de partida: la DB "vieja" todavia tiene
+        # target_weight_kg NOT NULL, tal como la tendria un usuario
+        # real de V4.1.
+        raw_conn = sqlite3.connect(db_path)
+        notnull_before = {
+            row[1]: row[3] for row in raw_conn.execute("PRAGMA table_info(exercise_goals)")
+        }
+        raw_conn.close()
+        assert notnull_before["target_weight_kg"] == 1
+
+        # Mecanismo normal de inicializacion/migracion: el mismo que usa
+        # toda la app en cada conexion.
+        conn = get_connection(db_path)
+        try:
+            notnull_after = {
+                row["name"]: row["notnull"]
+                for row in conn.execute("PRAGMA table_info(exercise_goals)")
+            }
+            assert notnull_after["target_weight_kg"] == 0
+
+            row = conn.execute(
+                "SELECT * FROM exercise_goals WHERE id = ?", (goal_id,)
+            ).fetchone()
+            assert row is not None
+            assert row["exercise"] == "Dominadas"
+            assert row["target_weight_kg"] == 1  # dato viejo preservado tal cual
+            assert row["target_reps"] == 8
+            assert row["target_date"] is None
+            assert bool(row["is_active"]) is True
+            assert row["created_at"] == "2026-09-20T10:00:00-03:00"
+
+            # La migracion debe permitir ahora insertar un objetivo con
+            # peso NULO (lo que motivo el cambio).
+            conn.execute(
+                "INSERT INTO exercise_goals "
+                "(exercise, target_weight_kg, target_reps, target_date, is_active, created_at) "
+                "VALUES (?, NULL, ?, ?, 1, ?)",
+                ("Flexiones", 30, None, "2026-09-20T10:00:00-03:00"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # El indice unico parcial debe seguir vigente tras la migracion:
+        # un segundo objetivo activo para "Dominadas" debe rechazarse.
+        conn_check = get_connection(db_path)
+        try:
+            with pytest.raises(sqlite3.IntegrityError):
+                conn_check.execute(
+                    "INSERT INTO exercise_goals "
+                    "(exercise, target_weight_kg, target_reps, target_date, is_active, created_at) "
+                    "VALUES (?, ?, ?, ?, 1, ?)",
+                    ("dominadas", 5, 10, None, "2026-09-21T10:00:00-03:00"),
+                )
+        finally:
+            conn_check.close()
+
+        # Idempotencia: reabrir la conexion (misma DB, ya migrada) no
+        # debe fallar ni duplicar/alterar nada.
+        conn2 = get_connection(db_path)
+        try:
+            notnull_again = {
+                row["name"]: row["notnull"]
+                for row in conn2.execute("PRAGMA table_info(exercise_goals)")
+            }
+            assert notnull_again["target_weight_kg"] == 0
+
+            rows = conn2.execute("SELECT * FROM exercise_goals ORDER BY id").fetchall()
+            assert len(rows) == 2
+            assert rows[0]["exercise"] == "Dominadas"
+            assert rows[0]["target_weight_kg"] == 1
+            assert rows[1]["exercise"] == "Flexiones"
+            assert rows[1]["target_weight_kg"] is None
+        finally:
+            conn2.close()
+
+
+def test_exercise_goals_weight_migration_is_noop_on_a_fresh_database():
+    from data.db import get_connection
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = Path(tmp_dir) / "fresh_goals.db"
+
+        conn = get_connection(db_path)
+        try:
+            notnull = {
+                row["name"]: row["notnull"]
+                for row in conn.execute("PRAGMA table_info(exercise_goals)")
+            }
+            assert notnull["target_weight_kg"] == 0
         finally:
             conn.close()
 

@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS reminders (
 CREATE TABLE IF NOT EXISTS exercise_goals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     exercise TEXT NOT NULL,
-    target_weight_kg REAL NOT NULL,
+    target_weight_kg REAL,
     target_reps INTEGER NOT NULL,
     target_date TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
@@ -67,6 +67,53 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, column_def
         conn.commit()
 
 
+def _relax_exercise_goals_weight_constraint(conn: sqlite3.Connection) -> None:
+    """Migración idempotente: afloja exercise_goals.target_weight_kg de
+    NOT NULL a nullable (la tabla se creó así en V4.1, antes de soportar
+    objetivos de ejercicios con peso corporal). SQLite no tiene
+    ALTER COLUMN: hay que recrear la tabla con el constraint nuevo,
+    copiar los datos existentes tal cual (sin tocar ningún valor) y
+    reemplazar la vieja. No hay FKs hacia ni desde exercise_goals, así
+    que no hace falta tocar PRAGMA foreign_keys para esto.
+    """
+    columns = {
+        row["name"]: row["notnull"] for row in conn.execute("PRAGMA table_info(exercise_goals)")
+    }
+    if columns.get("target_weight_kg", 0) == 0:
+        return  # ya nullable: DB nueva, o ya migrada
+
+    conn.executescript(
+        """
+        BEGIN TRANSACTION;
+
+        CREATE TABLE exercise_goals_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            exercise TEXT NOT NULL,
+            target_weight_kg REAL,
+            target_reps INTEGER NOT NULL,
+            target_date TEXT,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+
+        INSERT INTO exercise_goals_new
+            (id, exercise, target_weight_kg, target_reps, target_date, is_active, created_at)
+        SELECT id, exercise, target_weight_kg, target_reps, target_date, is_active, created_at
+        FROM exercise_goals;
+
+        DROP TABLE exercise_goals;
+
+        ALTER TABLE exercise_goals_new RENAME TO exercise_goals;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_goal_per_exercise
+        ON exercise_goals(exercise COLLATE NOCASE)
+        WHERE is_active = 1;
+
+        COMMIT;
+        """
+    )
+
+
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     if db_path is None:
         db_path = DB_PATH
@@ -75,4 +122,5 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(_SCHEMA)
     _ensure_column(conn, "reminders", "last_triggered_at", "TEXT")
+    _relax_exercise_goals_weight_constraint(conn)
     return conn

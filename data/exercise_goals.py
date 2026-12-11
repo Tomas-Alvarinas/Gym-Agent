@@ -24,7 +24,7 @@ def _row_to_goal(row) -> dict:
 
 def insert_exercise_goal(
     exercise: str,
-    target_weight_kg: float,
+    target_weight_kg: float | None,
     target_reps: int,
     target_date: str | None,
     created_at: str,
@@ -86,7 +86,7 @@ def fetch_active_goal_by_exercise(
 def update_exercise_goal_record(
     goal_id: int,
     exercise: str,
-    target_weight_kg: float,
+    target_weight_kg: float | None,
     target_reps: int,
     target_date: str | None,
     is_active: bool,
