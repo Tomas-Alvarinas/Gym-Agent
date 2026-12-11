@@ -334,8 +334,29 @@ def render_history_tab():
         st.info("No hay registros en ese rango.")
         return
 
+    if filter_mode == "Últimos días":
+        _render_sessions_grouped_by_day(sessions)
+    else:
+        for session in sessions:
+            _render_session_card(session, show_exercise_column)
+
+
+def _render_sessions_grouped_by_day(sessions: list[dict]):
+    sessions_by_date: dict[str, list[dict]] = {}
     for session in sessions:
-        _render_session_card(session, show_exercise_column)
+        sessions_by_date.setdefault(session["date"], []).append(session)
+
+    for day in dict.fromkeys(s["date"] for s in sessions):
+        day_sessions = sessions_by_date[day]
+        exercise_names = list(dict.fromkeys(s["exercise"] for s in day_sessions))
+        is_active = any(
+            st.session_state.get(f"history_editing_{s['session_id']}")
+            or st.session_state.get(f"history_confirm_delete_{s['session_id']}")
+            for s in day_sessions
+        )
+        with st.expander(f"{day} — {', '.join(exercise_names)}", expanded=is_active):
+            for session in day_sessions:
+                _render_session_card(session, show_exercise=True)
 
 
 def _session_has_dropset(labeled_rows: list[dict]) -> bool:
