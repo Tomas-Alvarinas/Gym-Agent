@@ -715,6 +715,54 @@ def test_get_exercise_history_exposes_usable_session_id():
     assert "eliminada" in delete_result
 
 
+# --- fetch_sessions (historial "todos los ejercicios" de streamlit_app.py) ---
+
+
+def test_fetch_sessions_with_no_filters_returns_everything_most_recent_first():
+    from data.exercise_logs import fetch_sessions
+    from tools.exercise_tools import log_exercise
+
+    log_exercise.invoke({"exercise": "Sentadilla", "sets": [{"reps": 8, "weight_kg": 60}], "date": "2026-01-01"})
+    log_exercise.invoke({"exercise": "Press banca", "sets": [{"reps": 10, "weight_kg": 80}], "date": "2026-01-03"})
+
+    sessions = fetch_sessions()
+    assert [s["exercise"] for s in sessions] == ["Press banca", "Sentadilla"]
+    assert [s["date"] for s in sessions] == ["2026-01-03", "2026-01-01"]
+
+
+def test_fetch_sessions_filters_by_date_range():
+    from data.exercise_logs import fetch_sessions
+    from tools.exercise_tools import log_exercise
+
+    log_exercise.invoke({"exercise": "Sentadilla", "sets": [{"reps": 8}], "date": "2026-01-01"})
+    log_exercise.invoke({"exercise": "Press banca", "sets": [{"reps": 10}], "date": "2026-01-05"})
+    log_exercise.invoke({"exercise": "Dominadas", "sets": [{"reps": 6}], "date": "2026-01-10"})
+
+    sessions = fetch_sessions(date_from="2026-01-04", date_to="2026-01-09")
+    assert [s["exercise"] for s in sessions] == ["Press banca"]
+
+
+def test_fetch_sessions_exact_date_uses_same_value_for_both_bounds():
+    from data.exercise_logs import fetch_sessions
+    from tools.exercise_tools import log_exercise
+
+    log_exercise.invoke({"exercise": "Sentadilla", "sets": [{"reps": 8}], "date": "2026-02-01"})
+    log_exercise.invoke({"exercise": "Press banca", "sets": [{"reps": 10}], "date": "2026-02-02"})
+
+    sessions = fetch_sessions(date_from="2026-02-02", date_to="2026-02-02")
+    assert len(sessions) == 1
+    assert sessions[0]["exercise"] == "Press banca"
+
+
+def test_fetch_sessions_returns_empty_list_when_nothing_in_range():
+    from data.exercise_logs import fetch_sessions
+    from tools.exercise_tools import log_exercise
+
+    log_exercise.invoke({"exercise": "Sentadilla", "sets": [{"reps": 8}], "date": "2026-01-01"})
+
+    assert fetch_sessions(date_from="2030-01-01") == []
+
+
 if __name__ == "__main__":
     # Delega en pytest para que la fixture autouse se aplique igual que
     # al correr `python -m pytest`: mismo aislamiento, mismo resultado.

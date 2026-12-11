@@ -13,6 +13,9 @@ cuando los datos ya vienen estructurados de un formulario.
 
 Correr con: streamlit run streamlit_app.py
 """
+from collections import Counter
+from datetime import timedelta
+
 import pandas as pd
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage
@@ -20,7 +23,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from agent.graph import build_graph
 from cli import extract_text
 from data.exercise_goals import fetch_exercise_goals
-from data.exercise_logs import fetch_exercise_history
+from data.exercise_logs import fetch_exercise_history, fetch_sessions
 from data.reminders import fetch_reminders
 from date_utils import today_in_argentina
 from tools.exercise_tools import log_exercise
@@ -273,42 +276,81 @@ def _rows_with_serie_labels(sets: list[dict]) -> list[dict]:
                 "Serie": serie_idx,
                 "Escalón": stage_idx,
                 "Peso (kg)": s["weight_kg"],
-                "Peso estimado": s["weight_is_estimated"],
                 "Reps": s["reps"],
-                "Reps estimadas": s["reps_is_estimated"],
             }
         )
     return rows
 
 
 def render_history_tab():
-    muscle_group = st.selectbox(
-        "Grupo muscular", list(EXERCISE_CATALOG.keys()), key="history_muscle_group"
-    )
-    exercise_choice = st.selectbox(
-        "Ejercicio",
-        EXERCISE_CATALOG[muscle_group] + [_OTRO_EJERCICIO],
-        key="history_exercise_choice",
+    filter_mode = st.radio(
+        "Ver",
+        ["Últimos días", "Por fecha", "Por ejercicio"],
+        horizontal=True,
+        key="history_filter_mode",
     )
 
-    if exercise_choice == _OTRO_EJERCICIO:
-        exercise = st.text_input("Nombre del ejercicio", key="history_exercise_custom")
-    else:
-        exercise = exercise_choice
+    show_exercise_column = True
+    if filter_mode == "Por fecha":
+        picked_date = st.date_input(
+            "Fecha", value=today_in_argentina(), key="history_date_filter"
+        )
+        sessions = fetch_sessions(
+            date_from=picked_date.isoformat(), date_to=picked_date.isoformat()
+        )
+    elif filter_mode == "Por ejercicio":
+        col1, col2 = st.columns(2)
+        with col1:
+            muscle_group = st.selectbox(
+                "Grupo muscular", list(EXERCISE_CATALOG.keys()), key="history_muscle_group"
+            )
+        with col2:
+            exercise_choice = st.selectbox(
+                "Ejercicio",
+                EXERCISE_CATALOG[muscle_group] + [_OTRO_EJERCICIO],
+                key="history_exercise_choice",
+            )
+        if exercise_choice == _OTRO_EJERCICIO:
+            exercise = st.text_input("Nombre del ejercicio", key="history_exercise_custom")
+        else:
+            exercise = exercise_choice
 
-    if not exercise or not exercise.strip():
-        st.caption("Elegí o escribí un ejercicio para ver su historial.")
-        return
+        if not exercise or not exercise.strip():
+            st.caption("Elegí o escribí un ejercicio para ver su historial.")
+            return
 
-    sessions = fetch_exercise_history(exercise.strip())
+        sessions = fetch_exercise_history(exercise.strip())
+        for session in sessions:
+            session["exercise"] = exercise.strip()
+        show_exercise_column = False
+    else:  # "Últimos días" (default: no hay que buscar nada)
+        days = st.slider(
+            "Mostrar los últimos... días", min_value=7, max_value=60, value=14,
+            step=7, key="history_recent_days",
+        )
+        since = (today_in_argentina() - timedelta(days=days)).isoformat()
+        sessions = fetch_sessions(date_from=since)
+
     if not sessions:
-        st.info(f"No hay registros de '{exercise}'.")
+        st.info("No hay registros en ese rango.")
         return
+
+    if filter_mode == "Últimos días":
+        day_counts = Counter(session["date"] for session in sessions)
+        chart_df = pd.DataFrame(
+            {"Ejercicios registrados": list(day_counts.values())},
+            index=pd.to_datetime(list(day_counts.keys())),
+        ).sort_index()
+        st.bar_chart(chart_df)
 
     rows = []
     for session in sessions:
         for labeled in _rows_with_serie_labels(session["sets"]):
-            rows.append({"Fecha": session["date"], **labeled})
+            row = {"Fecha": session["date"]}
+            if show_exercise_column:
+                row["Ejercicio"] = session["exercise"]
+            row.update(labeled)
+            rows.append(row)
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
 

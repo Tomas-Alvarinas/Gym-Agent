@@ -53,6 +53,24 @@ def insert_exercise_log(
         conn.close()
 
 
+def _fetch_sets_for_session(conn, session_id: int) -> list[dict]:
+    set_rows = conn.execute(
+        "SELECT reps, reps_is_estimated, weight_kg, weight_is_estimated, set_number "
+        "FROM exercise_sets WHERE session_id = ? ORDER BY set_order ASC",
+        (session_id,),
+    ).fetchall()
+    return [
+        {
+            "reps": row["reps"],
+            "reps_is_estimated": bool(row["reps_is_estimated"]),
+            "weight_kg": row["weight_kg"],
+            "weight_is_estimated": bool(row["weight_is_estimated"]),
+            "set_number": row["set_number"],
+        }
+        for row in set_rows
+    ]
+
+
 def fetch_exercise_history(
     exercise: str,
     limit: int | None = None,
@@ -81,30 +99,55 @@ def fetch_exercise_history(
 
         sessions = conn.execute(session_query, params).fetchall()
 
-        history = []
-        for session in sessions:
-            set_rows = conn.execute(
-                "SELECT reps, reps_is_estimated, weight_kg, weight_is_estimated, set_number "
-                "FROM exercise_sets WHERE session_id = ? ORDER BY set_order ASC",
-                (session["id"],),
-            ).fetchall()
-            history.append(
-                {
-                    "session_id": session["id"],
-                    "date": session["date"],
-                    "sets": [
-                        {
-                            "reps": row["reps"],
-                            "reps_is_estimated": bool(row["reps_is_estimated"]),
-                            "weight_kg": row["weight_kg"],
-                            "weight_is_estimated": bool(row["weight_is_estimated"]),
-                            "set_number": row["set_number"],
-                        }
-                        for row in set_rows
-                    ],
-                }
-            )
-        return history
+        return [
+            {
+                "session_id": session["id"],
+                "date": session["date"],
+                "sets": _fetch_sets_for_session(conn, session["id"]),
+            }
+            for session in sessions
+        ]
+    finally:
+        conn.close()
+
+
+def fetch_sessions(
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db_path: Path | None = None,
+) -> list[dict]:
+    """Devuelve sesiones de TODOS los ejercicios dentro del rango de fechas
+    dado (ambos extremos inclusive; None no acota ese extremo), mas
+    reciente primero. Cada sesion es como fetch_exercise_history pero
+    incluye tambien 'exercise'.
+    """
+    conn = get_connection(db_path)
+    try:
+        conditions = []
+        params: list = []
+        if date_from is not None:
+            conditions.append("date >= ?")
+            params.append(date_from)
+        if date_to is not None:
+            conditions.append("date <= ?")
+            params.append(date_to)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        sessions = conn.execute(
+            f"SELECT id, exercise, date FROM exercise_sessions {where} "
+            "ORDER BY date DESC, id DESC",
+            params,
+        ).fetchall()
+
+        return [
+            {
+                "session_id": session["id"],
+                "exercise": session["exercise"],
+                "date": session["date"],
+                "sets": _fetch_sets_for_session(conn, session["id"]),
+            }
+            for session in sessions
+        ]
     finally:
         conn.close()
 
