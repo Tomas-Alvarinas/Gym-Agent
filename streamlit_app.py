@@ -1,14 +1,19 @@
-"""Interfaz web (Streamlit) para Gym Agent: chat + vistas de datos.
+"""Interfaz web (Streamlit) para Gym Agent: chat + vistas de datos +
+carga rápida de entrenamiento por dropdown.
 
-No modifica agent/graph.py, tools/*, prompts/system_prompt.py ni cli.py:
-el tab de chat reutiliza build_graph() y extract_text() (definida en
-cli.py) tal cual. Los tabs de datos leen directo de la capa de datos
+No modifica agent/graph.py, prompts/system_prompt.py ni cli.py: el tab
+de chat reutiliza build_graph() y extract_text() (definida en cli.py)
+tal cual. Los tabs de datos leen directo de la capa de datos
 (data/exercise_logs.py, data/exercise_goals.py, data/reminders.py), no
 de las tools -- las tools devuelven texto formateado para charla, no
-filas listas para una tabla.
+filas listas para una tabla. El tab de carga rápida sí llama a la tool
+log_exercise directamente (misma validación que usa el chat), pero sin
+pasar por el LLM/grafo -- no hace falta interpretar lenguaje natural
+cuando los datos ya vienen estructurados de un formulario.
 
 Correr con: streamlit run streamlit_app.py
 """
+import pandas as pd
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -17,8 +22,53 @@ from cli import extract_text
 from data.exercise_goals import fetch_exercise_goals
 from data.exercise_logs import fetch_exercise_history
 from data.reminders import fetch_reminders
+from date_utils import today_in_argentina
+from tools.exercise_tools import log_exercise
 
 st.set_page_config(page_title="Gym Agent", page_icon="🏋️")
+
+# Organiza el dropdown de carga rápida. No restringe nada: por chat
+# seguís pudiendo registrar cualquier ejercicio en texto libre, y
+# "Otro ejercicio..." cubre lo que no esté en esta lista. Editable acá
+# mismo, sin tocar ningún otro archivo ni la base de datos.
+EXERCISE_CATALOG = {
+    "Pecho": [
+        "Press banca",
+        "Press inclinado",
+        "Aperturas en máquina",
+        "Aperturas en polea",
+        "Press en máquina",
+    ],
+    "Espalda": [
+        "Dominadas",
+        "Remo con polea",
+        "Remo unilateral",
+        "Jalón al pecho",
+        "Facepull",
+        "Tracciones",
+        "Aperturas inversas en máquina",
+    ],
+    "Hombro": ["Press militar", "Elevaciones laterales", "Trapecios"],
+    "Bíceps": ["Curl con barra", "Banco inclinado", "Martillo"],
+    "Tríceps": [
+        "Extensión en polea",
+        "Rompecráneos",
+        "Fondos",
+        "Trasnuca en polea",
+        "Unilateral en polea",
+    ],
+    "Pierna": [
+        "Sentadilla",
+        "Prensa",
+        "Extensión de cuádriceps",
+        "Aductores",
+        "Gemelos",
+        "Peso muerto",
+        "Aperturas",
+    ],
+    "Abdominales": ["Crunch", "Elevación de piernas", "Plancha", "Crunch en polea", "Rueda abdominal"],
+}
+_OTRO_EJERCICIO = "Otro ejercicio..."
 
 
 @st.cache_resource
@@ -55,6 +105,83 @@ def render_chat():
     st.session_state["messages"].append(("user", user_input))
     result = graph.invoke({"messages": st.session_state["messages"]})
     st.session_state["messages"] = result["messages"]
+    st.rerun()
+
+
+def _empty_sets_editor_df() -> pd.DataFrame:
+    return pd.DataFrame([{"Peso (kg)": None, "Reps": None} for _ in range(3)])
+
+
+def render_log_workout_tab():
+    if "log_success_message" in st.session_state:
+        st.success(st.session_state.pop("log_success_message"))
+
+    muscle_group = st.selectbox(
+        "Grupo muscular", list(EXERCISE_CATALOG.keys()), key="log_muscle_group"
+    )
+    exercise_choice = st.selectbox(
+        "Ejercicio", EXERCISE_CATALOG[muscle_group] + [_OTRO_EJERCICIO], key="log_exercise_choice"
+    )
+
+    if exercise_choice == _OTRO_EJERCICIO:
+        exercise_name = st.text_input("Nombre del ejercicio", key="log_exercise_custom")
+    else:
+        exercise_name = exercise_choice
+
+    log_date = st.date_input("Fecha", value=today_in_argentina(), key="log_date")
+
+    st.caption(
+        "Series: una fila por serie. Agregá o sacá filas con los botones de la "
+        "tabla. Dejá 'Peso (kg)' vacío si es un ejercicio sin peso agregado."
+    )
+    sets_df = st.data_editor(
+        _empty_sets_editor_df(),
+        num_rows="dynamic",
+        use_container_width=True,
+        key="log_sets_editor",
+        column_config={
+            "Peso (kg)": st.column_config.NumberColumn("Peso (kg)", min_value=0.0, step=0.5),
+            "Reps": st.column_config.NumberColumn("Reps", min_value=1, step=1),
+        },
+    )
+
+    if not st.button("Guardar entrenamiento", type="primary"):
+        return
+
+    if not exercise_name or not exercise_name.strip():
+        st.error("Elegí o escribí un ejercicio antes de guardar.")
+        return
+
+    sets = []
+    for _, row in sets_df.iterrows():
+        weight = row.get("Peso (kg)")
+        reps = row.get("Reps")
+        weight_empty = weight is None or pd.isna(weight)
+        reps_empty = reps is None or pd.isna(reps)
+        if weight_empty and reps_empty:
+            continue  # fila vacía, se ignora
+
+        set_entry = {}
+        if not reps_empty:
+            set_entry["reps"] = int(reps)
+        if not weight_empty:
+            set_entry["weight_kg"] = float(weight)
+        sets.append(set_entry)
+
+    if not sets:
+        st.error("Agregá al menos una serie con reps y/o peso antes de guardar.")
+        return
+
+    result = log_exercise.invoke(
+        {"exercise": exercise_name.strip(), "sets": sets, "date": log_date.isoformat()}
+    )
+
+    if result.startswith("No se pudo"):
+        st.error(result)
+        return
+
+    st.session_state["log_success_message"] = result
+    del st.session_state["log_sets_editor"]
     st.rerun()
 
 
@@ -108,12 +235,15 @@ def render_reminders_tab():
 
 st.title("🏋️ Gym Agent")
 
-tab_chat, tab_history, tab_goals, tab_reminders = st.tabs(
-    ["💬 Chat", "📊 Historial", "🎯 Objetivos", "⏰ Recordatorios"]
+tab_chat, tab_log, tab_history, tab_goals, tab_reminders = st.tabs(
+    ["💬 Chat", "🏋️ Cargar rutina", "📊 Historial", "🎯 Objetivos", "⏰ Recordatorios"]
 )
 
 with tab_chat:
     render_chat()
+
+with tab_log:
+    render_log_workout_tab()
 
 with tab_history:
     render_history_tab()
