@@ -315,7 +315,15 @@ def test_get_exercise_history_multiple_sessions_ordered_desc():
     # simular una fecha anterior (log_exercise siempre usa "hoy").
     insert_exercise_log(
         "Remo",
-        [{"reps": 10, "reps_is_estimated": False, "weight_kg": 40, "weight_is_estimated": False}],
+        [
+            {
+                "set_number": 1,
+                "reps": 10,
+                "reps_is_estimated": False,
+                "weight_kg": 40,
+                "weight_is_estimated": False,
+            }
+        ],
         "2020-01-01",
     )
     log_exercise.invoke({"exercise": "Remo", "sets": [{"reps": 10, "weight_kg": 50}]})
@@ -335,6 +343,127 @@ def _get_latest_session_id(exercise: str) -> int:
 
     sessions = fetch_exercise_history(exercise)
     return sessions[0]["session_id"]
+
+
+# --- dropsets (extra_stages) ------------------------------------------------
+
+
+def test_log_exercise_with_dropset_formats_stages_with_arrow():
+    from tools.exercise_tools import log_exercise
+
+    result = log_exercise.invoke(
+        {
+            "exercise": "Press en máquina",
+            "sets": [
+                {
+                    "weight_kg": 70,
+                    "reps": 8,
+                    "extra_stages": [
+                        {"weight_kg": 55, "reps": 6},
+                        {"weight_kg": 40, "reps": 6},
+                    ],
+                },
+                {"weight_kg": 70, "reps": 8},
+                {"weight_kg": 70, "reps": 8},
+            ],
+        }
+    )
+    assert "Registrado: Press en máquina" in result
+    assert "70.0 kg, 8 reps → 55.0 kg, 6 reps → 40.0 kg, 6 reps" in result
+    # Las series normales (2 y 3) no deben llevar flecha.
+    lines = [line for line in result.splitlines() if line.startswith("-")]
+    assert len(lines) == 3
+    assert "→" not in lines[1]
+    assert "→" not in lines[2]
+
+
+def test_get_exercise_history_shows_dropset_and_normal_sets_distinctly():
+    from tools.exercise_tools import get_exercise_history, log_exercise
+
+    log_exercise.invoke(
+        {
+            "exercise": "Press en máquina",
+            "sets": [
+                {
+                    "weight_kg": 70,
+                    "reps": 8,
+                    "extra_stages": [{"weight_kg": 55, "reps": 6}],
+                },
+                {"weight_kg": 70, "reps": 8},
+            ],
+        }
+    )
+    result = get_exercise_history.invoke({"exercise": "Press en máquina"})
+    assert "70.0 kg, 8 reps → 55.0 kg, 6 reps" in result
+    # Separador entre series distintas sigue siendo ";", nunca con flecha.
+    assert "; 70.0 kg, 8 reps" in result
+
+
+def test_log_exercise_dropset_stage_with_invalid_reps_is_rejected():
+    from tools.exercise_tools import get_exercise_history, log_exercise
+
+    result = log_exercise.invoke(
+        {
+            "exercise": "Press en máquina",
+            "sets": [
+                {
+                    "weight_kg": 70,
+                    "reps": 8,
+                    "extra_stages": [{"weight_kg": 55, "reps": 0}],
+                }
+            ],
+        }
+    )
+    assert "No se pudo registrar" in result
+    assert "serie 1, escalón 2" in result
+    assert "reps" in result
+
+    # No debe haberse guardado nada.
+    assert "No hay registros" in get_exercise_history.invoke({"exercise": "Press en máquina"})
+
+
+def test_log_exercise_dropset_stage_estimated_without_value_is_rejected():
+    from tools.exercise_tools import log_exercise
+
+    result = log_exercise.invoke(
+        {
+            "exercise": "Press en máquina",
+            "sets": [
+                {
+                    "weight_kg": 70,
+                    "reps": 8,
+                    "extra_stages": [{"weight_kg": None, "weight_is_estimated": True, "reps": 6}],
+                }
+            ],
+        }
+    )
+    assert "No se pudo registrar" in result
+    assert "serie 1, escalón 2" in result
+    assert "weight_kg" in result
+
+
+def test_update_exercise_session_can_replace_sets_with_a_dropset():
+    from tools.exercise_tools import get_exercise_history, log_exercise, update_exercise_session
+
+    log_exercise.invoke({"exercise": "Press en máquina", "sets": [{"weight_kg": 70, "reps": 8}]})
+    session_id = _get_latest_session_id("Press en máquina")
+
+    result = update_exercise_session.invoke(
+        {
+            "session_id": session_id,
+            "sets": [
+                {
+                    "weight_kg": 70,
+                    "reps": 8,
+                    "extra_stages": [{"weight_kg": 55, "reps": 6}, {"weight_kg": 40, "reps": 6}],
+                }
+            ],
+        }
+    )
+    assert "actualizada" in result
+
+    history = get_exercise_history.invoke({"exercise": "Press en máquina"})
+    assert "70.0 kg, 8 reps → 55.0 kg, 6 reps → 40.0 kg, 6 reps" in history
 
 
 # --- update_exercise_session ------------------------------------------------

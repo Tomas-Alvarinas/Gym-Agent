@@ -3,8 +3,9 @@
 1. reminders.last_triggered_at (V3.1 -> V3.2): agregar una columna.
 2. exercise_goals.target_weight_kg NOT NULL -> nullable (V4.1 -> V4.2):
    aflojar un constraint existente.
+3. exercise_sets.set_number (soporte de dropsets): agregar una columna.
 
-Ambas usan un archivo SQLite temporal propio -- nunca tocan
+Todas usan un archivo SQLite temporal propio -- nunca tocan
 data/gym_agent.db.
 """
 import sqlite3
@@ -49,6 +50,26 @@ CREATE TABLE IF NOT EXISTS exercise_goals (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_goal_per_exercise
 ON exercise_goals(exercise COLLATE NOCASE)
 WHERE is_active = 1;
+"""
+
+# Schema literal de antes de soportar dropsets: exercise_sessions /
+# exercise_sets sin set_number.
+_PRE_DROPSET_SCHEMA = """
+CREATE TABLE IF NOT EXISTS exercise_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    exercise TEXT NOT NULL,
+    date TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exercise_sets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES exercise_sessions(id) ON DELETE CASCADE,
+    set_order INTEGER NOT NULL,
+    reps INTEGER,
+    reps_is_estimated INTEGER NOT NULL DEFAULT 0,
+    weight_kg REAL,
+    weight_is_estimated INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -272,6 +293,111 @@ def test_exercise_goals_weight_migration_is_noop_on_a_fresh_database():
             assert notnull["target_weight_kg"] == 0
         finally:
             conn.close()
+
+
+def _make_pre_dropset_db_with_existing_sets(db_path: Path) -> int:
+    """Crea un archivo SQLite con el schema viejo de exercise_sets (sin
+    set_number) y una sesion con 2 series insertadas directamente,
+    simulando datos reales preexistentes. Devuelve el session_id.
+    """
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(_PRE_DROPSET_SCHEMA)
+        cursor = conn.execute(
+            "INSERT INTO exercise_sessions (exercise, date) VALUES (?, ?)",
+            ("Press en máquina", "2026-12-10"),
+        )
+        session_id = cursor.lastrowid
+        conn.executemany(
+            "INSERT INTO exercise_sets "
+            "(session_id, set_order, reps, reps_is_estimated, weight_kg, weight_is_estimated) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (session_id, 1, 8, 0, 70, 0),
+                (session_id, 2, 8, 0, 70, 0),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return session_id
+
+
+def test_exercise_sets_set_number_migration_preserves_data_and_is_idempotent():
+    from data.db import get_connection
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = Path(tmp_dir) / "pre_dropset_legacy.db"
+        session_id = _make_pre_dropset_db_with_existing_sets(db_path)
+
+        raw_conn = sqlite3.connect(db_path)
+        columns_before = {row[1] for row in raw_conn.execute("PRAGMA table_info(exercise_sets)")}
+        raw_conn.close()
+        assert "set_number" not in columns_before
+
+        conn = get_connection(db_path)
+        try:
+            columns_after = {
+                row["name"] for row in conn.execute("PRAGMA table_info(exercise_sets)")
+            }
+            assert "set_number" in columns_after
+
+            rows = conn.execute(
+                "SELECT * FROM exercise_sets WHERE session_id = ? ORDER BY set_order",
+                (session_id,),
+            ).fetchall()
+            assert len(rows) == 2
+            assert rows[0]["reps"] == 8 and rows[0]["weight_kg"] == 70
+            assert rows[0]["set_number"] is None  # dato viejo, sin tocar
+            assert rows[1]["set_number"] is None
+        finally:
+            conn.close()
+
+        # Idempotencia.
+        conn2 = get_connection(db_path)
+        try:
+            columns_again = {
+                row["name"] for row in conn2.execute("PRAGMA table_info(exercise_sets)")
+            }
+            assert "set_number" in columns_again
+            rows_again = conn2.execute(
+                "SELECT COUNT(*) AS n FROM exercise_sets WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            assert rows_again["n"] == 2
+        finally:
+            conn2.close()
+
+
+def test_exercise_sets_set_number_migration_is_noop_on_a_fresh_database():
+    from data.db import get_connection
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = Path(tmp_dir) / "fresh_sets.db"
+
+        conn = get_connection(db_path)
+        try:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(exercise_sets)")}
+            assert "set_number" in columns
+        finally:
+            conn.close()
+
+
+def test_legacy_sets_without_set_number_display_correctly_via_tools():
+    """Las filas viejas (set_number=None) deben seguir mostrandose como
+    series independientes, no agruparse entre si por error.
+    """
+    from unittest.mock import patch as _patch
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        db_path = Path(tmp_dir) / "pre_dropset_legacy_tools.db"
+        _make_pre_dropset_db_with_existing_sets(db_path)
+
+        with _patch("data.db.DB_PATH", db_path):
+            from tools.exercise_tools import get_exercise_history
+
+            result = get_exercise_history.invoke({"exercise": "Press en máquina"})
+            assert "70.0 kg, 8 reps; 70.0 kg, 8 reps" in result
+            assert "→" not in result
 
 
 if __name__ == "__main__":

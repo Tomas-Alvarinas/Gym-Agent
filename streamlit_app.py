@@ -112,9 +112,35 @@ def _empty_sets_editor_df() -> pd.DataFrame:
     return pd.DataFrame([{"Peso (kg)": None, "Reps": None} for _ in range(3)])
 
 
+def _parse_stage_rows(stage_df: pd.DataFrame) -> list[dict]:
+    """Convierte las filas de un data_editor de Peso/Reps en una lista de
+    escalones (dicts con 'reps'/'weight_kg'), ignorando filas vacías.
+    Se usa tanto para la tabla de series base como para los escalones
+    extra de un dropset: misma forma de datos en los dos casos.
+    """
+    stages = []
+    for _, row in stage_df.iterrows():
+        weight = row.get("Peso (kg)")
+        reps = row.get("Reps")
+        weight_empty = weight is None or pd.isna(weight)
+        reps_empty = reps is None or pd.isna(reps)
+        if weight_empty and reps_empty:
+            continue  # fila vacía, se ignora
+
+        stage_entry = {}
+        if not reps_empty:
+            stage_entry["reps"] = int(reps)
+        if not weight_empty:
+            stage_entry["weight_kg"] = float(weight)
+        stages.append(stage_entry)
+    return stages
+
+
 def render_log_workout_tab():
     if "log_success_message" in st.session_state:
         st.success(st.session_state.pop("log_success_message"))
+
+    st.session_state.setdefault("log_dropset_blocks", [])
 
     muscle_group = st.selectbox(
         "Grupo muscular", list(EXERCISE_CATALOG.keys()), key="log_muscle_group"
@@ -144,6 +170,50 @@ def render_log_workout_tab():
             "Reps": st.column_config.NumberColumn("Reps", min_value=1, step=1),
         },
     )
+    sets = _parse_stage_rows(sets_df)
+
+    st.markdown("---")
+    st.caption(
+        "¿Alguna serie fue un dropset (bajaste de peso sin descansar, todo dentro "
+        "de la misma serie)? Agregá un bloque por cada serie así, con los "
+        "escalones siguientes (no repitas ahí el peso que ya pusiste arriba)."
+    )
+
+    dropset_entries = []
+    for block_id in list(st.session_state["log_dropset_blocks"]):
+        with st.container(border=True):
+            serie_options = list(range(1, max(len(sets), 1) + 1))
+            col_select, col_remove = st.columns([3, 1])
+            with col_select:
+                serie_num = st.selectbox(
+                    "¿A qué serie le agregamos escalones extra?",
+                    serie_options,
+                    key=f"dropset_serie_{block_id}",
+                )
+            with col_remove:
+                if st.button("Quitar", key=f"dropset_remove_{block_id}"):
+                    st.session_state["log_dropset_blocks"].remove(block_id)
+                    st.session_state.pop(f"dropset_serie_{block_id}", None)
+                    st.session_state.pop(f"dropset_stages_{block_id}", None)
+                    st.rerun()
+            stage_df = st.data_editor(
+                pd.DataFrame([{"Peso (kg)": None, "Reps": None}]),
+                num_rows="dynamic",
+                use_container_width=True,
+                key=f"dropset_stages_{block_id}",
+                column_config={
+                    "Peso (kg)": st.column_config.NumberColumn("Peso (kg)", min_value=0.0, step=0.5),
+                    "Reps": st.column_config.NumberColumn("Reps", min_value=1, step=1),
+                },
+            )
+            dropset_entries.append((serie_num, stage_df))
+
+    if st.button("+ Agregar dropset"):
+        st.session_state.setdefault("log_dropset_block_next_id", 0)
+        new_id = st.session_state["log_dropset_block_next_id"]
+        st.session_state["log_dropset_block_next_id"] += 1
+        st.session_state["log_dropset_blocks"].append(new_id)
+        st.rerun()
 
     if not st.button("Guardar entrenamiento", type="primary"):
         return
@@ -152,25 +222,16 @@ def render_log_workout_tab():
         st.error("Elegí o escribí un ejercicio antes de guardar.")
         return
 
-    sets = []
-    for _, row in sets_df.iterrows():
-        weight = row.get("Peso (kg)")
-        reps = row.get("Reps")
-        weight_empty = weight is None or pd.isna(weight)
-        reps_empty = reps is None or pd.isna(reps)
-        if weight_empty and reps_empty:
-            continue  # fila vacía, se ignora
-
-        set_entry = {}
-        if not reps_empty:
-            set_entry["reps"] = int(reps)
-        if not weight_empty:
-            set_entry["weight_kg"] = float(weight)
-        sets.append(set_entry)
-
     if not sets:
         st.error("Agregá al menos una serie con reps y/o peso antes de guardar.")
         return
+
+    for serie_num, stage_df in dropset_entries:
+        extra_stages = _parse_stage_rows(stage_df)
+        if not extra_stages:
+            continue
+        sets[serie_num - 1].setdefault("extra_stages", [])
+        sets[serie_num - 1]["extra_stages"].extend(extra_stages)
 
     result = log_exercise.invoke(
         {"exercise": exercise_name.strip(), "sets": sets, "date": log_date.isoformat()}
@@ -182,33 +243,72 @@ def render_log_workout_tab():
 
     st.session_state["log_success_message"] = result
     del st.session_state["log_sets_editor"]
+    for block_id in st.session_state["log_dropset_blocks"]:
+        st.session_state.pop(f"dropset_serie_{block_id}", None)
+        st.session_state.pop(f"dropset_stages_{block_id}", None)
+    st.session_state["log_dropset_blocks"] = []
     st.rerun()
 
 
+def _rows_with_serie_labels(sets: list[dict]) -> list[dict]:
+    """Numera cada fila con su serie y, si es parte de un dropset, su
+    escalón dentro de esa serie. Filas consecutivas con el mismo
+    set_number (no None) son el mismo dropset; set_number None siempre
+    arranca una serie nueva (dato viejo, sin agrupar).
+    """
+    rows = []
+    serie_idx = 0
+    stage_idx = 0
+    last_set_number = object()  # sentinel: nunca es igual a un set_number real
+    for s in sets:
+        set_number = s["set_number"]
+        if set_number is not None and set_number == last_set_number:
+            stage_idx += 1
+        else:
+            serie_idx += 1
+            stage_idx = 1
+            last_set_number = set_number
+        rows.append(
+            {
+                "Serie": serie_idx,
+                "Escalón": stage_idx,
+                "Peso (kg)": s["weight_kg"],
+                "Peso estimado": s["weight_is_estimated"],
+                "Reps": s["reps"],
+                "Reps estimadas": s["reps_is_estimated"],
+            }
+        )
+    return rows
+
+
 def render_history_tab():
-    exercise = st.text_input("Ejercicio", placeholder="ej. Press banca")
-    if not exercise:
-        st.caption("Escribí el nombre de un ejercicio para ver su historial.")
+    muscle_group = st.selectbox(
+        "Grupo muscular", list(EXERCISE_CATALOG.keys()), key="history_muscle_group"
+    )
+    exercise_choice = st.selectbox(
+        "Ejercicio",
+        EXERCISE_CATALOG[muscle_group] + [_OTRO_EJERCICIO],
+        key="history_exercise_choice",
+    )
+
+    if exercise_choice == _OTRO_EJERCICIO:
+        exercise = st.text_input("Nombre del ejercicio", key="history_exercise_custom")
+    else:
+        exercise = exercise_choice
+
+    if not exercise or not exercise.strip():
+        st.caption("Elegí o escribí un ejercicio para ver su historial.")
         return
 
-    sessions = fetch_exercise_history(exercise)
+    sessions = fetch_exercise_history(exercise.strip())
     if not sessions:
         st.info(f"No hay registros de '{exercise}'.")
         return
 
     rows = []
     for session in sessions:
-        for i, s in enumerate(session["sets"], start=1):
-            rows.append(
-                {
-                    "Fecha": session["date"],
-                    "Serie": i,
-                    "Peso (kg)": s["weight_kg"],
-                    "Peso estimado": s["weight_is_estimated"],
-                    "Reps": s["reps"],
-                    "Reps estimadas": s["reps_is_estimated"],
-                }
-            )
+        for labeled in _rows_with_serie_labels(session["sets"]):
+            rows.append({"Fecha": session["date"], **labeled})
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
 

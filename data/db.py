@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS exercise_sets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL REFERENCES exercise_sessions(id) ON DELETE CASCADE,
     set_order INTEGER NOT NULL,
+    set_number INTEGER,
     reps INTEGER,
     reps_is_estimated INTEGER NOT NULL DEFAULT 0,
     weight_kg REAL,
@@ -122,5 +123,6 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(_SCHEMA)
     _ensure_column(conn, "reminders", "last_triggered_at", "TEXT")
+    _ensure_column(conn, "exercise_sets", "set_number", "INTEGER")
     _relax_exercise_goals_weight_constraint(conn)
     return conn

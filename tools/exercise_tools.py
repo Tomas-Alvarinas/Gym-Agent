@@ -14,6 +14,16 @@ o formato sin guiones). update_exercise_session y delete_exercise_session
 reutilizan estas mismas validaciones (_validate_iso_date, _validate_sets)
 en vez de duplicarlas.
 
+Dropsets: una serie puede tener `extra_stages`, escalones adicionales de
+peso/reps DENTRO de la misma serie sin descanso (ej. 70kg x8 -> 55kg x6
+-> 40kg x6, todo una sola serie). Se persisten como varias filas de
+exercise_sets que comparten el mismo `set_number` (columna nueva); una
+serie normal (sin extra_stages) sigue siendo una sola fila, exactamente
+como antes. Al mostrar el historial, los escalones de un mismo
+set_number se unen con "→" para distinguir un dropset de series
+independientes (separadas con ";"). Filas de antes de soportar esto
+tienen set_number=None y siempre se muestran como su propia serie.
+
 session_id es un identificador interno (expuesto por get_exercise_history
 para que el LLM lo use al llamar a update/delete); el usuario nunca
 debería necesitar conocerlo ni escribirlo.
@@ -43,20 +53,52 @@ from date_utils import today_in_argentina
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
-class ExerciseSet(BaseModel):
+class ExerciseSetStage(BaseModel):
+    """Un escalón de peso/reps dentro de una serie (dropset: bajar de
+    peso sin descanso dentro de la misma serie).
+    """
+
     weight_kg: float | None = Field(
-        default=None, description="Peso usado en esta serie, si se conoce"
+        default=None, description="Peso usado en este escalón, si se conoce"
     )
     weight_is_estimated: bool = Field(
         default=False,
         description="True si weight_kg es un valor estimado por el usuario, no exacto",
     )
     reps: int | None = Field(
-        default=None, description="Repeticiones realizadas en esta serie, si se conocen"
+        default=None, description="Repeticiones realizadas en este escalón, si se conocen"
     )
     reps_is_estimated: bool = Field(
         default=False,
         description="True si reps es un valor estimado por el usuario, no exacto",
+    )
+
+
+class ExerciseSet(BaseModel):
+    weight_kg: float | None = Field(
+        default=None,
+        description="Peso usado en esta serie (o en su primer escalón, si es un dropset), si se conoce",
+    )
+    weight_is_estimated: bool = Field(
+        default=False,
+        description="True si weight_kg es un valor estimado por el usuario, no exacto",
+    )
+    reps: int | None = Field(
+        default=None,
+        description="Repeticiones realizadas en esta serie (o en su primer escalón), si se conocen",
+    )
+    reps_is_estimated: bool = Field(
+        default=False,
+        description="True si reps es un valor estimado por el usuario, no exacto",
+    )
+    extra_stages: list[ExerciseSetStage] | None = Field(
+        default=None,
+        description=(
+            "Escalones adicionales de peso/reps DENTRO de esta misma serie, "
+            "sin descanso entre ellos (dropset: ej. 70kg x8, bajar a 55kg x6, "
+            "bajar a 40kg x6, todo en una sola serie). Omitir para una serie "
+            "normal de un solo peso."
+        ),
     )
 
 
@@ -80,6 +122,32 @@ def _format_set(s: dict) -> str:
     return f"{weight_part}, {reps_part}"
 
 
+def _group_rows_into_series(rows: list[dict]) -> list[list[dict]]:
+    """Agrupa filas planas (de la capa de datos) en series: filas
+    consecutivas que comparten el mismo set_number no nulo son los
+    escalones de un mismo dropset. set_number=None (dato de antes de
+    soportar dropsets) siempre es su propia serie de un solo escalón.
+    """
+    groups: list[list[dict]] = []
+    for row in rows:
+        if (
+            row["set_number"] is not None
+            and groups
+            and groups[-1][0]["set_number"] == row["set_number"]
+        ):
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    return groups
+
+
+def _format_set_group(stage_rows: list[dict]) -> str:
+    parts = [_format_set(s) for s in stage_rows]
+    if len(parts) == 1:
+        return parts[0]
+    return " → ".join(parts)
+
+
 def _validate_iso_date(date: str) -> str | None:
     """Devuelve la fecha normalizada si 'date' es YYYY-MM-DD estricto y
     válida, o None si no lo es (formato incorrecto o fecha inexistente).
@@ -92,32 +160,75 @@ def _validate_iso_date(date: str) -> str | None:
         return None
 
 
-def _validate_sets(sets: list[ExerciseSet]) -> str | None:
-    """Devuelve un mensaje de error si alguna serie es inválida, o None si
-    todas son válidas. Misma regla para log_exercise y update_exercise_session.
-    """
-    for i, s in enumerate(sets, start=1):
-        if s.reps is not None and s.reps <= 0:
-            return f"la serie {i} tiene 'reps' inválido (debe ser mayor a 0)."
-        if s.reps is None and s.reps_is_estimated:
-            return f"la serie {i} marca 'reps' como estimado pero no tiene valor."
-        if s.weight_kg is not None and s.weight_kg < 0:
-            return f"la serie {i} tiene 'weight_kg' inválido (no puede ser negativo)."
-        if s.weight_kg is None and s.weight_is_estimated:
-            return f"la serie {i} marca 'weight_kg' como estimado pero no tiene valor."
+def _validate_stage(
+    reps: int | None,
+    reps_is_estimated: bool,
+    weight_kg: float | None,
+    weight_is_estimated: bool,
+    label: str,
+) -> str | None:
+    if reps is not None and reps <= 0:
+        return f"{label} tiene 'reps' inválido (debe ser mayor a 0)."
+    if reps is None and reps_is_estimated:
+        return f"{label} marca 'reps' como estimado pero no tiene valor."
+    if weight_kg is not None and weight_kg < 0:
+        return f"{label} tiene 'weight_kg' inválido (no puede ser negativo)."
+    if weight_kg is None and weight_is_estimated:
+        return f"{label} marca 'weight_kg' como estimado pero no tiene valor."
     return None
 
 
-def _sets_to_data(sets: list[ExerciseSet]) -> list[dict]:
-    return [
-        {
-            "reps": s.reps,
-            "reps_is_estimated": s.reps_is_estimated,
-            "weight_kg": s.weight_kg,
-            "weight_is_estimated": s.weight_is_estimated,
-        }
-        for s in sets
-    ]
+def _validate_sets(sets: list[ExerciseSet]) -> str | None:
+    """Devuelve un mensaje de error si alguna serie (o alguno de sus
+    escalones de dropset) es inválida, o None si todas son válidas.
+    Misma regla para log_exercise y update_exercise_session.
+    """
+    for i, s in enumerate(sets, start=1):
+        error = _validate_stage(
+            s.reps, s.reps_is_estimated, s.weight_kg, s.weight_is_estimated, f"la serie {i}"
+        )
+        if error:
+            return error
+        for j, stage in enumerate(s.extra_stages or [], start=2):
+            error = _validate_stage(
+                stage.reps,
+                stage.reps_is_estimated,
+                stage.weight_kg,
+                stage.weight_is_estimated,
+                f"la serie {i}, escalón {j}",
+            )
+            if error:
+                return error
+    return None
+
+
+def _flatten_sets_to_rows(sets: list[ExerciseSet]) -> list[dict]:
+    """Aplana la lista de series (cada una con su escalón base + los
+    extra_stages opcionales de un dropset) en filas planas para la capa
+    de datos. Todas las filas de una misma serie comparten set_number.
+    """
+    rows = []
+    for set_number, s in enumerate(sets, start=1):
+        rows.append(
+            {
+                "set_number": set_number,
+                "reps": s.reps,
+                "reps_is_estimated": s.reps_is_estimated,
+                "weight_kg": s.weight_kg,
+                "weight_is_estimated": s.weight_is_estimated,
+            }
+        )
+        for stage in s.extra_stages or []:
+            rows.append(
+                {
+                    "set_number": set_number,
+                    "reps": stage.reps,
+                    "reps_is_estimated": stage.reps_is_estimated,
+                    "weight_kg": stage.weight_kg,
+                    "weight_is_estimated": stage.weight_is_estimated,
+                }
+            )
+    return rows
 
 
 @tool
@@ -150,18 +261,18 @@ def log_exercise(exercise: str, sets: list[ExerciseSet], date: str | None = None
         return f"No se pudo registrar: {set_error}"
 
     exercise = exercise.strip()
-    sets_data = _sets_to_data(sets)
-    insert_exercise_log(exercise, sets_data, resolved_date)
+    rows = _flatten_sets_to_rows(sets)
+    insert_exercise_log(exercise, rows, resolved_date)
 
     lines = [f"Registrado: {exercise} ({resolved_date})"]
-    for s in sets_data:
-        lines.append(f"- {_format_set(s)}")
+    for group in _group_rows_into_series(rows):
+        lines.append(f"- {_format_set_group(group)}")
     return "\n".join(lines)
 
 
 @tool
 def get_exercise_history(exercise: str) -> str:
-    """Devuelve el historial de sesiones previas de un ejercicio específico, con el detalle de cada serie (incluyendo si un valor es exacto, estimado o desconocido), de la más reciente a la más antigua.
+    """Devuelve el historial de sesiones previas de un ejercicio específico, con el detalle de cada serie (incluyendo si un valor es exacto, estimado o desconocido, y los escalones de cualquier dropset), de la más reciente a la más antigua.
 
     Cada sesión incluye su session_id interno. Ese id es solo para uso de
     las tools (update_exercise_session / delete_exercise_session), nunca
@@ -177,7 +288,8 @@ def get_exercise_history(exercise: str) -> str:
 
     lines = [f"Historial de {exercise}:"]
     for session in sessions:
-        sets_text = "; ".join(_format_set(s) for s in session["sets"])
+        groups = _group_rows_into_series(session["sets"])
+        sets_text = "; ".join(_format_set_group(g) for g in groups)
         lines.append(
             f"- [session_id={session['session_id']}] {session['date']}: {sets_text}"
         )
@@ -221,7 +333,7 @@ def update_exercise_session(
         set_error = _validate_sets(sets)
         if set_error:
             return f"No se pudo actualizar: {set_error}"
-        sets_data = _sets_to_data(sets)
+        sets_data = _flatten_sets_to_rows(sets)
 
     resolved_exercise = exercise.strip() if exercise is not None else session["exercise"]
 

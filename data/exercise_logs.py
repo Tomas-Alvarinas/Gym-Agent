@@ -17,8 +17,10 @@ def insert_exercise_log(
 ) -> int:
     """sets: lista de
     {"reps": int | None, "reps_is_estimated": bool,
-     "weight_kg": float | None, "weight_is_estimated": bool},
-    en orden.
+     "weight_kg": float | None, "weight_is_estimated": bool,
+     "set_number": int},
+    en orden. set_number agrupa escalones de un mismo dropset -- varias
+    filas con el mismo set_number son una sola serie con varios pesos.
     """
     conn = get_connection(db_path)
     try:
@@ -30,12 +32,13 @@ def insert_exercise_log(
 
         conn.executemany(
             "INSERT INTO exercise_sets "
-            "(session_id, set_order, reps, reps_is_estimated, weight_kg, weight_is_estimated) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "(session_id, set_order, set_number, reps, reps_is_estimated, weight_kg, weight_is_estimated) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     session_id,
                     order,
+                    s["set_number"],
                     s["reps"],
                     int(s["reps_is_estimated"]),
                     s["weight_kg"],
@@ -58,9 +61,11 @@ def fetch_exercise_history(
     """Devuelve una lista de sesiones (mas reciente primero), cada una como
     {"session_id": int, "date": str, "sets": [
         {"reps": int | None, "reps_is_estimated": bool,
-         "weight_kg": float | None, "weight_is_estimated": bool},
+         "weight_kg": float | None, "weight_is_estimated": bool,
+         "set_number": int | None},
         ...
-    ]}.
+    ]}. set_number es None para filas de antes de soportar dropsets
+    (cada una es su propia serie de un solo escalon).
     """
     conn = get_connection(db_path)
     try:
@@ -79,7 +84,7 @@ def fetch_exercise_history(
         history = []
         for session in sessions:
             set_rows = conn.execute(
-                "SELECT reps, reps_is_estimated, weight_kg, weight_is_estimated "
+                "SELECT reps, reps_is_estimated, weight_kg, weight_is_estimated, set_number "
                 "FROM exercise_sets WHERE session_id = ? ORDER BY set_order ASC",
                 (session["id"],),
             ).fetchall()
@@ -93,6 +98,7 @@ def fetch_exercise_history(
                             "reps_is_estimated": bool(row["reps_is_estimated"]),
                             "weight_kg": row["weight_kg"],
                             "weight_is_estimated": bool(row["weight_is_estimated"]),
+                            "set_number": row["set_number"],
                         }
                         for row in set_rows
                     ],
@@ -139,12 +145,13 @@ def update_session_record(
             )
             conn.executemany(
                 "INSERT INTO exercise_sets "
-                "(session_id, set_order, reps, reps_is_estimated, weight_kg, weight_is_estimated) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(session_id, set_order, set_number, reps, reps_is_estimated, weight_kg, weight_is_estimated) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         session_id,
                         order,
+                        s["set_number"],
                         s["reps"],
                         int(s["reps_is_estimated"]),
                         s["weight_kg"],
