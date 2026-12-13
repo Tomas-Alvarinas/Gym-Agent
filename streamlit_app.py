@@ -163,6 +163,44 @@ def _inject_custom_css():
             background: rgba(155, 163, 175, 0.18);
             color: #9BA3AF;
         }
+
+        /* Marca en el sidebar, debajo de la navegación */
+        .gym-agent-sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.75rem 0;
+        }
+        .gym-agent-sidebar-brand .logo {
+            font-size: 1.5rem;
+            line-height: 1;
+        }
+        .gym-agent-sidebar-brand span.name {
+            font-weight: 800;
+            font-size: 1.05rem;
+        }
+
+        /* Tarjetas de métricas del dashboard */
+        .gym-agent-stat-card {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 14px;
+            padding: 1rem 1.1rem;
+        }
+        .gym-agent-stat-icon {
+            font-size: 1.3rem;
+            margin-bottom: 0.3rem;
+        }
+        .gym-agent-stat-value {
+            font-size: 1.9rem;
+            font-weight: 800;
+            line-height: 1.1;
+        }
+        .gym-agent-stat-label {
+            font-size: 0.8rem;
+            color: #9BA3AF;
+            margin-top: 0.2rem;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -224,6 +262,7 @@ def get_graph():
 
 
 def render_chat():
+    st.markdown("### 💬 Chat")
     st.session_state.setdefault("messages", [])
 
     if not st.session_state["messages"]:
@@ -306,6 +345,7 @@ def _parse_stage_rows(stage_df: pd.DataFrame) -> list[dict]:
 
 
 def render_log_workout_tab():
+    st.markdown("### 🏋️ Cargar rutina")
     if "log_success_message" in st.session_state:
         st.success(st.session_state.pop("log_success_message"))
 
@@ -468,6 +508,7 @@ def _labeled_rows_df(labeled_rows: list[dict]) -> pd.DataFrame:
 
 
 def render_history_tab():
+    st.markdown("### 📊 Historial")
     filter_mode = st.radio(
         "Ver",
         ["Últimos días", "Por fecha", "Por ejercicio"],
@@ -657,6 +698,7 @@ def _status_chip(is_active: bool) -> str:
 
 
 def render_goals_tab():
+    st.markdown("### 🎯 Objetivos")
     goals = fetch_exercise_goals(active_only=False)
     if not goals:
         st.info(
@@ -692,6 +734,7 @@ def _format_schedule(reminder: dict) -> str:
 
 
 def render_reminders_tab():
+    st.markdown("### ⏰ Recordatorios")
     reminders = fetch_reminders(active_only=False)
     if not reminders:
         st.info(
@@ -709,33 +752,105 @@ def render_reminders_tab():
             st.caption(f"{_format_schedule(reminder)} · {reminder['category']}")
 
 
-st.markdown(
-    """
-    <div class="gym-agent-header">
-        <span class="logo">🏋️</span>
-        <h1>Gym Agent</h1>
-    </div>
-    <p class="gym-agent-tagline">Tu entrenador personal con memoria: cargá tus entrenamientos,
-    seguí tu progreso y no te pierdas ni una serie.</p>
-    """,
-    unsafe_allow_html=True,
-)
+def _stat_card(col, icon: str, value: str, label: str):
+    with col:
+        st.markdown(
+            f"""
+            <div class="gym-agent-stat-card">
+                <div class="gym-agent-stat-icon">{icon}</div>
+                <div class="gym-agent-stat-value">{value}</div>
+                <div class="gym-agent-stat-label">{label}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-tab_chat, tab_log, tab_history, tab_goals, tab_reminders = st.tabs(
-    ["💬 Chat", "🏋️ Cargar rutina", "📊 Historial", "🎯 Objetivos", "⏰ Recordatorios"]
-)
 
-with tab_chat:
-    render_chat()
+def _sessions_per_day_df(sessions: list[dict], since: date, until: date) -> pd.DataFrame:
+    counts: dict[str, int] = {}
+    for session in sessions:
+        counts[session["date"]] = counts.get(session["date"], 0) + 1
 
-with tab_log:
-    render_log_workout_tab()
+    all_days = [(since + timedelta(days=i)).isoformat() for i in range((until - since).days + 1)]
+    return pd.DataFrame(
+        {"Entrenamientos": [counts.get(day, 0) for day in all_days]}, index=all_days
+    )
 
-with tab_history:
-    render_history_tab()
 
-with tab_goals:
-    render_goals_tab()
+def render_dashboard_tab():
+    st.markdown(
+        """
+        <div class="gym-agent-header">
+            <span class="logo">🏋️</span>
+            <h1>Gym Agent</h1>
+        </div>
+        <p class="gym-agent-tagline">Tu entrenador personal con memoria: cargá tus entrenamientos,
+        seguí tu progreso y no te pierdas ni una serie.</p>
+        """,
+        unsafe_allow_html=True,
+    )
 
-with tab_reminders:
-    render_reminders_tab()
+    today = today_in_argentina()
+    since_30d = (today - timedelta(days=30)).isoformat()
+    since_14d = today - timedelta(days=14)
+    since_7d = (today - timedelta(days=7)).isoformat()
+
+    sessions_30d = fetch_sessions(date_from=since_30d)
+    sessions_14d = [s for s in sessions_30d if s["date"] >= since_14d.isoformat()]
+    sessions_7d = [s for s in sessions_30d if s["date"] >= since_7d]
+
+    active_goals = fetch_exercise_goals(active_only=True)
+    active_reminders = fetch_reminders(active_only=True)
+
+    days_7d = len({s["date"] for s in sessions_7d})
+    days_30d = len({s["date"] for s in sessions_30d})
+
+    col1, col2, col3, col4 = st.columns(4)
+    _stat_card(col1, "🔥", str(days_7d), "Días entrenados (7 días)")
+    _stat_card(col2, "📅", str(days_30d), "Días entrenados (30 días)")
+    _stat_card(col3, "🎯", str(len(active_goals)), "Objetivos activos")
+    _stat_card(col4, "⏰", str(len(active_reminders)), "Recordatorios activos")
+
+    st.write("")
+    st.markdown("#### Actividad de los últimos 14 días")
+    chart_df = _sessions_per_day_df(sessions_14d, since_14d, today)
+    st.bar_chart(chart_df, height=220)
+
+    st.markdown("#### Último entrenamiento")
+    if not sessions_30d:
+        st.info(
+            "Todavía no registraste entrenamientos en los últimos 30 días. Contale "
+            "al chat qué hiciste hoy para arrancar, por ejemplo: "
+            "*\"Hoy hice press banca: 3 series de 10 con 80 kilos.\"*"
+        )
+    else:
+        last_date = max(s["date"] for s in sessions_30d)
+        last_day_sessions = [s for s in sessions_30d if s["date"] == last_date]
+        exercise_names = ", ".join(sorted({s["exercise"] for s in last_day_sessions}))
+        st.caption(f"{last_date} — {exercise_names}")
+        for session in last_day_sessions:
+            _render_session_card(session, show_exercise=True)
+
+
+_PAGES = [
+    st.Page(render_dashboard_tab, title="Inicio", icon="🏠", default=True),
+    st.Page(render_chat, title="Chat", icon="💬"),
+    st.Page(render_log_workout_tab, title="Cargar rutina", icon="🏋️"),
+    st.Page(render_history_tab, title="Historial", icon="📊"),
+    st.Page(render_goals_tab, title="Objetivos", icon="🎯"),
+    st.Page(render_reminders_tab, title="Recordatorios", icon="⏰"),
+]
+_current_page = st.navigation(_PAGES, position="sidebar")
+
+with st.sidebar:
+    st.markdown(
+        """
+        <div class="gym-agent-sidebar-brand">
+            <span class="logo">🏋️</span>
+            <span class="name">Gym Agent</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+_current_page.run()
