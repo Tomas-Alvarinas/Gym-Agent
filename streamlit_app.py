@@ -70,16 +70,16 @@ def _check_password() -> bool:
         return True
 
     st.markdown(
-        """
+        f"""
         <div class="gym-agent-header">
-            <span class="logo">🏋️</span>
+            {_brand_logo_html(large=True)}
             <h1>Gym Agent</h1>
         </div>
         """,
         unsafe_allow_html=True,
     )
     password = st.text_input("Contraseña", type="password")
-    if st.button("Entrar", use_container_width=True):
+    if st.button("Entrar", icon=":material/login:", type="primary", use_container_width=True):
         if password == expected:
             st.session_state["authenticated"] = True
             st.rerun()
@@ -92,60 +92,207 @@ def _inject_custom_css():
     st.markdown(
         """
         <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+        :root {
+            --gym-bg: #0B0E14;
+            --gym-surface: #12161F;
+            --gym-border: rgba(255, 255, 255, 0.08);
+            --gym-border-strong: rgba(255, 255, 255, 0.18);
+            --gym-text-muted: #9BA3AF;
+            --gym-accent: #FF5A36;
+            --gym-blue: #4C9CFF;
+            --gym-green: #4CC97A;
+            --gym-purple: #B37FEB;
+            --gym-pink: #FF6FB5;
+            --gym-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 20px 36px -22px rgba(0, 0, 0, 0.7);
+            --gym-radius: 16px;
+        }
 
         html, body, [class*="css"] {
             font-family: 'Inter', sans-serif;
+        }
+        h1, h2, h3, h4, .gym-agent-page-header h2, .gym-agent-header h1 {
+            letter-spacing: -0.02em;
+        }
+        [data-testid="stAppViewContainer"] {
+            background:
+                radial-gradient(1100px 480px at 15% -12%, rgba(255, 90, 54, 0.09), transparent 60%),
+                var(--gym-bg);
+        }
+
+        /* Fuente de íconos de Material Symbols, ya cargada por Streamlit;
+           la reutilizamos en nuestro propio HTML (insignias, logo, etc.) */
+        .gym-agent-icon {
+            font-family: 'Material Symbols Rounded';
+            font-weight: 400;
+            font-style: normal;
+            line-height: 1;
+            display: inline-block;
+            vertical-align: middle;
+            white-space: nowrap;
         }
 
         /* Oculta el watermark de Streamlit para que se sienta como app propia */
         footer { visibility: hidden; }
         [data-testid="stDecoration"] { display: none; }
 
-        /* Botones: más altos y táctiles, bordes redondeados */
+        /* Botones: más altos, táctiles, con feedback al pasar el mouse */
         .stButton > button {
             border-radius: 10px;
             min-height: 2.75rem;
             font-weight: 600;
+            border: 1px solid var(--gym-border);
+            transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+        }
+        .stButton > button:hover {
+            transform: translateY(-1px);
+            border-color: var(--gym-border-strong);
+        }
+        .stButton > button[kind="primary"] {
+            border: none;
+            box-shadow: 0 10px 24px -10px rgba(255, 90, 54, 0.65);
+        }
+        .stButton > button[kind="primary"]:hover {
+            box-shadow: 0 14px 28px -10px rgba(255, 90, 54, 0.8);
         }
 
-        /* Tabs: más legibles y con más aire, en especial en celular */
-        [data-baseweb="tab-list"] {
-            gap: 4px;
+        /* Radio en modo "segmented control" (filtro del Historial) */
+        [data-testid="stRadioGroup"] {
+            gap: 0.4rem;
         }
-        [data-baseweb="tab"] {
-            font-weight: 600;
-            font-size: 0.95rem;
+        [data-testid="stRadioOption"] {
+            border-radius: 999px;
+            padding: 0.3rem 0.85rem;
+            border: 1px solid var(--gym-border);
+            transition: background 0.12s ease, border-color 0.12s ease;
+        }
+        [data-testid="stRadioOption"][data-selected="true"] {
+            background: rgba(255, 90, 54, 0.16);
+            border-color: var(--gym-accent);
         }
 
-        /* Tarjetas (st.container(border=True)): más redondeadas y con aire */
+        /* Tarjetas (st.container(border=True)): elevadas, con sombra y borde sutil */
         [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {
             gap: 0.5rem;
         }
         div[data-testid="stContainer"] {
-            border-radius: 14px;
+            border-radius: var(--gym-radius);
+            border: 1px solid var(--gym-border) !important;
+            background: linear-gradient(165deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+            box-shadow: var(--gym-shadow);
+        }
+
+        /* Dropdowns de Historial/Inicio, con el mismo lenguaje visual que las tarjetas */
+        [data-testid="stExpander"] {
+            border: 1px solid var(--gym-border) !important;
+            border-radius: var(--gym-radius) !important;
+            overflow: hidden;
+            box-shadow: var(--gym-shadow);
+        }
+
+        /* Tablas de series: bordes redondeados en vez del cuadrado por defecto */
+        [data-testid="stDataFrame"], [data-testid="stDataFrameResizable"] {
+            border-radius: 12px;
+            overflow: hidden;
+            border: 1px solid var(--gym-border);
+        }
+
+        /* Sidebar: superficie propia, separada del contenido */
+        section[data-testid="stSidebar"] {
+            background: var(--gym-surface);
+            border-right: 1px solid var(--gym-border);
+        }
+        [data-testid="stSidebarNavLink"] {
+            border-radius: 10px;
+            transition: background 0.12s ease;
+        }
+        [data-testid="stSidebarNavLink"]:hover {
+            background: rgba(255, 255, 255, 0.05);
+        }
+        [data-testid="stSidebarNavLink"][aria-current="page"] {
+            background: rgba(255, 90, 54, 0.14) !important;
+            position: relative;
+        }
+        [data-testid="stSidebarNavLink"][aria-current="page"]::before {
+            content: "";
+            position: absolute;
+            left: -0.5rem;
+            top: 0.45rem;
+            bottom: 0.45rem;
+            width: 3px;
+            border-radius: 3px;
+            background: var(--gym-accent);
+        }
+        [data-testid="stSidebarNavLink"][aria-current="page"] p {
+            color: var(--gym-accent) !important;
+            font-weight: 700 !important;
+        }
+
+        /* Logo: insignia con degradé, reutilizada en el login, el sidebar y el Inicio */
+        .gym-agent-logo {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            background: linear-gradient(135deg, var(--gym-accent), #FF8A5C);
+            color: #1A0F0A;
+        }
+        .gym-agent-logo-lg {
+            width: 3.4rem;
+            height: 3.4rem;
+            font-size: 1.8rem;
+            border-radius: 18px;
+        }
+        .gym-agent-logo-sm {
+            width: 2.1rem;
+            height: 2.1rem;
+            font-size: 1.15rem;
+            border-radius: 10px;
         }
 
         .gym-agent-header {
             display: flex;
             align-items: center;
-            gap: 0.9rem;
-            margin-bottom: 0.25rem;
-        }
-        .gym-agent-header .logo {
-            font-size: 2.6rem;
-            line-height: 1;
+            gap: 1rem;
+            margin-bottom: 0.3rem;
         }
         .gym-agent-header h1 {
             margin: 0;
             padding: 0;
-            font-size: 1.9rem;
+            font-size: 2rem;
             font-weight: 800;
         }
         .gym-agent-tagline {
-            color: #9BA3AF;
-            margin: 0 0 1.1rem 0;
+            color: var(--gym-text-muted);
+            margin: 0 0 1.3rem 0;
             font-size: 0.95rem;
+        }
+
+        /* Encabezado de cada página del sidebar (ícono + título) */
+        .gym-agent-page-header {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            margin-bottom: 1.2rem;
+        }
+        .gym-agent-page-header h2 {
+            margin: 0;
+            font-size: 1.5rem;
+            font-weight: 800;
+        }
+
+        /* Marca en el sidebar, debajo de la navegación */
+        .gym-agent-sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            padding: 0.75rem 0;
+        }
+        .gym-agent-sidebar-brand span.name {
+            font-weight: 800;
+            font-size: 1.05rem;
+            letter-spacing: -0.01em;
         }
 
         .gym-agent-chip {
@@ -164,32 +311,16 @@ def _inject_custom_css():
             color: #9BA3AF;
         }
 
-        /* Marca en el sidebar, debajo de la navegación */
-        .gym-agent-sidebar-brand {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            padding: 0.75rem 0;
-        }
-        .gym-agent-sidebar-brand .logo {
-            font-size: 1.5rem;
-            line-height: 1;
-        }
-        .gym-agent-sidebar-brand span.name {
-            font-weight: 800;
-            font-size: 1.05rem;
-        }
-
         /* Insignia circular con ícono, reutilizada en tarjetas de
            métricas y en los encabezados de Objetivos/Recordatorios */
         .gym-agent-icon-badge {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            width: 2.1rem;
-            height: 2.1rem;
+            width: 2.2rem;
+            height: 2.2rem;
             border-radius: 50%;
-            font-size: 1.05rem;
+            font-size: 1.15rem;
             flex-shrink: 0;
         }
         .gym-agent-item-header {
@@ -201,35 +332,70 @@ def _inject_custom_css():
 
         /* Tarjetas de métricas del dashboard */
         .gym-agent-stat-card {
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 14px;
-            padding: 1rem 1.1rem;
+            background: linear-gradient(165deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+            border: 1px solid var(--gym-border);
+            border-radius: var(--gym-radius);
+            padding: 1.15rem 1.25rem;
+            box-shadow: var(--gym-shadow);
+            transition: transform 0.15s ease, border-color 0.15s ease;
+        }
+        .gym-agent-stat-card:hover {
+            transform: translateY(-2px);
+            border-color: var(--gym-border-strong);
         }
         .gym-agent-stat-icon-badge {
-            width: 2.3rem;
-            height: 2.3rem;
-            margin-bottom: 0.5rem;
+            width: 2.4rem;
+            height: 2.4rem;
+            font-size: 1.3rem;
+            margin-bottom: 0.6rem;
         }
         .gym-agent-stat-value {
-            font-size: 1.9rem;
+            font-size: 2rem;
             font-weight: 800;
             line-height: 1.1;
+            font-variant-numeric: tabular-nums;
         }
         .gym-agent-stat-label {
             font-size: 0.8rem;
-            color: #9BA3AF;
-            margin-top: 0.2rem;
+            color: var(--gym-text-muted);
+            margin-top: 0.25rem;
         }
         .gym-agent-stat-sparkline {
-            margin-top: 0.5rem;
-            opacity: 0.85;
+            margin-top: 0.6rem;
+            opacity: 0.9;
         }
         .gym-agent-stat-sparkline svg {
             display: block;
         }
         </style>
         """,
+        unsafe_allow_html=True,
+    )
+
+
+def _material_icon_span(icon_name: str) -> str:
+    return f'<span class="gym-agent-icon">{icon_name}</span>'
+
+
+def _brand_logo_html(large: bool = False) -> str:
+    size_class = "gym-agent-logo-lg" if large else "gym-agent-logo-sm"
+    return f'<span class="gym-agent-logo {size_class}">{_material_icon_span("fitness_center")}</span>'
+
+
+def _icon_badge_html(icon_name: str, color: str, extra_class: str = "") -> str:
+    classes = f"gym-agent-icon-badge {extra_class}".strip()
+    return (
+        f'<span class="{classes}" style="background:{color}26;color:{color};">'
+        f"{_material_icon_span(icon_name)}</span>"
+    )
+
+
+def _page_header(icon_name: str, color: str, title: str):
+    st.markdown(
+        f'<div class="gym-agent-page-header">'
+        f'{_icon_badge_html(icon_name, color, "gym-agent-page-header-badge")}'
+        f"<h2>{title}</h2>"
+        f"</div>",
         unsafe_allow_html=True,
     )
 
@@ -289,12 +455,12 @@ def get_graph():
 
 
 def render_chat():
-    st.markdown("### 💬 Chat")
+    _page_header("forum", "#FF6FB5", "Chat")
     st.session_state.setdefault("messages", [])
 
     if not st.session_state["messages"]:
         st.info(
-            "👋 Contame qué hiciste en el gimnasio, pedime recomendaciones o fijate "
+            ":material/waving_hand: Contame qué hiciste en el gimnasio, pedime recomendaciones o fijate "
             "tu progreso. Por ejemplo:\n\n"
             "- *\"Hoy hice press banca: 3 series de 10 con 80 kilos.\"*\n"
             "- *\"¿Cómo vengo con las dominadas este mes?\"*\n"
@@ -372,7 +538,7 @@ def _parse_stage_rows(stage_df: pd.DataFrame) -> list[dict]:
 
 
 def render_log_workout_tab():
-    st.markdown("### 🏋️ Cargar rutina")
+    _page_header("fitness_center", "#FF5A36", "Cargar rutina")
     if "log_success_message" in st.session_state:
         st.success(st.session_state.pop("log_success_message"))
 
@@ -428,7 +594,12 @@ def render_log_workout_tab():
                     key=f"dropset_serie_{block_id}",
                 )
             with col_remove:
-                if st.button("Quitar", key=f"dropset_remove_{block_id}", use_container_width=True):
+                if st.button(
+                    "Quitar",
+                    key=f"dropset_remove_{block_id}",
+                    icon=":material/close:",
+                    use_container_width=True,
+                ):
                     st.session_state["log_dropset_blocks"].remove(block_id)
                     st.session_state.pop(f"dropset_serie_{block_id}", None)
                     st.session_state.pop(f"dropset_stages_{block_id}", None)
@@ -445,14 +616,16 @@ def render_log_workout_tab():
             )
             dropset_entries.append((serie_num, stage_df))
 
-    if st.button("+ Agregar dropset", use_container_width=True):
+    if st.button("Agregar dropset", icon=":material/add:", use_container_width=True):
         st.session_state.setdefault("log_dropset_block_next_id", 0)
         new_id = st.session_state["log_dropset_block_next_id"]
         st.session_state["log_dropset_block_next_id"] += 1
         st.session_state["log_dropset_blocks"].append(new_id)
         st.rerun()
 
-    if not st.button("Guardar entrenamiento", type="primary", use_container_width=True):
+    if not st.button(
+        "Guardar entrenamiento", icon=":material/save:", type="primary", use_container_width=True
+    ):
         return
 
     if not exercise_name or not exercise_name.strip():
@@ -535,7 +708,7 @@ def _labeled_rows_df(labeled_rows: list[dict]) -> pd.DataFrame:
 
 
 def render_history_tab():
-    st.markdown("### 📊 Historial")
+    _page_header("bar_chart", "#4C9CFF", "Historial")
     filter_mode = st.radio(
         "Ver",
         ["Últimos días", "Por fecha", "Por ejercicio"],
@@ -637,12 +810,23 @@ def _render_session_card(session: dict, show_exercise: bool):
             st.warning("¿Seguro que querés borrar este registro? No se puede deshacer.")
             col_yes, col_no = st.columns(2)
             with col_yes:
-                if st.button("Sí, borrar", key=f"history_confirm_yes_{session_id}", type="primary", use_container_width=True):
+                if st.button(
+                    "Sí, borrar",
+                    key=f"history_confirm_yes_{session_id}",
+                    icon=":material/delete:",
+                    type="primary",
+                    use_container_width=True,
+                ):
                     delete_exercise_session.invoke({"session_id": session_id})
                     st.session_state.pop(confirm_key, None)
                     st.rerun()
             with col_no:
-                if st.button("Cancelar", key=f"history_confirm_no_{session_id}", use_container_width=True):
+                if st.button(
+                    "Cancelar",
+                    key=f"history_confirm_no_{session_id}",
+                    icon=":material/close:",
+                    use_container_width=True,
+                ):
                     st.session_state.pop(confirm_key, None)
                     st.rerun()
             return
@@ -658,11 +842,15 @@ def _render_session_card(session: dict, show_exercise: bool):
                     "Esta serie es un dropset: para editarla, borrala y "
                     "volvé a cargarla desde 'Cargar rutina'."
                 )
-            elif st.button("✏️ Editar", key=f"history_edit_{session_id}", use_container_width=True):
+            elif st.button(
+                "Editar", key=f"history_edit_{session_id}", icon=":material/edit:", use_container_width=True
+            ):
                 st.session_state[editing_key] = True
                 st.rerun()
         with col_delete:
-            if st.button("🗑️ Borrar", key=f"history_delete_{session_id}", use_container_width=True):
+            if st.button(
+                "Borrar", key=f"history_delete_{session_id}", icon=":material/delete:", use_container_width=True
+            ):
                 st.session_state[confirm_key] = True
                 st.rerun()
 
@@ -691,7 +879,13 @@ def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_k
 
     col_save, col_cancel = st.columns(2)
     with col_save:
-        if st.button("Guardar cambios", key=f"history_save_{session_id}", type="primary", use_container_width=True):
+        if st.button(
+            "Guardar cambios",
+            key=f"history_save_{session_id}",
+            icon=":material/save:",
+            type="primary",
+            use_container_width=True,
+        ):
             if not exercise_name or not exercise_name.strip():
                 st.error("El ejercicio no puede quedar vacío.")
                 return
@@ -713,7 +907,9 @@ def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_k
             st.session_state.pop(editing_key, None)
             st.rerun()
     with col_cancel:
-        if st.button("Cancelar", key=f"history_cancel_{session_id}", use_container_width=True):
+        if st.button(
+            "Cancelar", key=f"history_cancel_{session_id}", icon=":material/close:", use_container_width=True
+        ):
             st.session_state.pop(editing_key, None)
             st.rerun()
 
@@ -725,11 +921,11 @@ def _status_chip(is_active: bool) -> str:
 
 
 def render_goals_tab():
-    st.markdown("### 🎯 Objetivos")
+    _page_header("flag", "#4CC97A", "Objetivos")
     goals = fetch_exercise_goals(active_only=False)
     if not goals:
         st.info(
-            "🎯 Todavía no tenés objetivos cargados. Pedíselo al chat, por ejemplo: "
+            ":material/flag: Todavía no tenés objetivos cargados. Pedíselo al chat, por ejemplo: "
             "*\"Quiero hacer 10 dominadas para marzo.\"*"
         )
         return
@@ -738,7 +934,7 @@ def render_goals_tab():
         with st.container(border=True):
             st.markdown(
                 f'<div class="gym-agent-item-header">'
-                f'{_icon_badge_html("🎯", "#4CC97A")}'
+                f'{_icon_badge_html("flag", "#4CC97A")}'
                 f"<span><strong>{goal['exercise']}</strong> {_status_chip(goal['is_active'])}</span>"
                 f"</div>",
                 unsafe_allow_html=True,
@@ -764,11 +960,11 @@ def _format_schedule(reminder: dict) -> str:
 
 
 def render_reminders_tab():
-    st.markdown("### ⏰ Recordatorios")
+    _page_header("notifications", "#B37FEB", "Recordatorios")
     reminders = fetch_reminders(active_only=False)
     if not reminders:
         st.info(
-            "⏰ Todavía no tenés recordatorios. Pedíselo al chat, por ejemplo: "
+            ":material/notifications: Todavía no tenés recordatorios. Pedíselo al chat, por ejemplo: "
             "*\"Recordame entrenar lunes, miércoles y viernes a las 19:00.\"*"
         )
         return
@@ -777,7 +973,7 @@ def render_reminders_tab():
         with st.container(border=True):
             st.markdown(
                 f'<div class="gym-agent-item-header">'
-                f'{_icon_badge_html("⏰", "#B37FEB")}'
+                f'{_icon_badge_html("notifications", "#B37FEB")}'
                 f"<span><strong>{reminder['message']}</strong> {_status_chip(reminder['is_active'])}</span>"
                 f"</div>",
                 unsafe_allow_html=True,
@@ -786,11 +982,6 @@ def render_reminders_tab():
             if reminder["category"]:
                 schedule_line += f" · {reminder['category']}"
             st.caption(schedule_line)
-
-
-def _icon_badge_html(icon: str, color: str, extra_class: str = "") -> str:
-    classes = f"gym-agent-icon-badge {extra_class}".strip()
-    return f'<span class="{classes}" style="background:{color}26;color:{color};">{icon}</span>'
 
 
 def _sparkline_svg(values: list[int], color: str) -> str:
@@ -843,9 +1034,9 @@ def _sessions_per_day_df(sessions: list[dict], since: date, until: date) -> pd.D
 
 def render_dashboard_tab():
     st.markdown(
-        """
+        f"""
         <div class="gym-agent-header">
-            <span class="logo">🏋️</span>
+            {_brand_logo_html(large=True)}
             <h1>Gym Agent</h1>
         </div>
         <p class="gym-agent-tagline">Tu entrenador personal con memoria: cargá tus entrenamientos,
@@ -870,10 +1061,10 @@ def render_dashboard_tab():
     active_reminders = fetch_reminders(active_only=True)
 
     col1, col2, col3, col4 = st.columns(4)
-    _stat_card(col1, "🔥", str(days_7d), "Días entrenados (7 días)", "#FF5A36", sparkline_7)
-    _stat_card(col2, "📅", str(days_30d), "Días entrenados (30 días)", "#4C9CFF", sparkline_30)
-    _stat_card(col3, "🎯", str(len(active_goals)), "Objetivos activos", "#4CC97A")
-    _stat_card(col4, "⏰", str(len(active_reminders)), "Recordatorios activos", "#B37FEB")
+    _stat_card(col1, "local_fire_department", str(days_7d), "Días entrenados (7 días)", "#FF5A36", sparkline_7)
+    _stat_card(col2, "calendar_month", str(days_30d), "Días entrenados (30 días)", "#4C9CFF", sparkline_30)
+    _stat_card(col3, "flag", str(len(active_goals)), "Objetivos activos", "#4CC97A")
+    _stat_card(col4, "notifications", str(len(active_reminders)), "Recordatorios activos", "#B37FEB")
 
     st.write("")
     st.markdown("#### Actividad de los últimos 14 días")
@@ -882,7 +1073,7 @@ def render_dashboard_tab():
     st.markdown("#### Último entrenamiento")
     if not sessions_30d:
         st.info(
-            "Todavía no registraste entrenamientos en los últimos 30 días. Contale "
+            ":material/info: Todavía no registraste entrenamientos en los últimos 30 días. Contale "
             "al chat qué hiciste hoy para arrancar, por ejemplo: "
             "*\"Hoy hice press banca: 3 series de 10 con 80 kilos.\"*"
         )
@@ -893,20 +1084,20 @@ def render_dashboard_tab():
 
 
 _PAGES = [
-    st.Page(render_dashboard_tab, title="Inicio", icon="🏠", default=True),
-    st.Page(render_chat, title="Chat", icon="💬"),
-    st.Page(render_log_workout_tab, title="Cargar rutina", icon="🏋️"),
-    st.Page(render_history_tab, title="Historial", icon="📊"),
-    st.Page(render_goals_tab, title="Objetivos", icon="🎯"),
-    st.Page(render_reminders_tab, title="Recordatorios", icon="⏰"),
+    st.Page(render_dashboard_tab, title="Inicio", icon=":material/home:", default=True),
+    st.Page(render_chat, title="Chat", icon=":material/forum:"),
+    st.Page(render_log_workout_tab, title="Cargar rutina", icon=":material/fitness_center:"),
+    st.Page(render_history_tab, title="Historial", icon=":material/bar_chart:"),
+    st.Page(render_goals_tab, title="Objetivos", icon=":material/flag:"),
+    st.Page(render_reminders_tab, title="Recordatorios", icon=":material/notifications:"),
 ]
 _current_page = st.navigation(_PAGES, position="sidebar")
 
 with st.sidebar:
     st.markdown(
-        """
+        f"""
         <div class="gym-agent-sidebar-brand">
-            <span class="logo">🏋️</span>
+            {_brand_logo_html()}
             <span class="name">Gym Agent</span>
         </div>
         """,
