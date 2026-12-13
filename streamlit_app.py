@@ -28,7 +28,7 @@ from data.reminders import fetch_reminders
 from date_utils import today_in_argentina
 from tools.exercise_tools import delete_exercise_session, log_exercise, update_exercise_session
 
-st.set_page_config(page_title="Gym Agent", page_icon="🏋️", layout="centered")
+st.set_page_config(page_title="Gym Agent", page_icon="🏋️", layout="wide")
 
 
 def _get_secret(key: str) -> str | None:
@@ -198,35 +198,91 @@ def _inject_custom_css():
             border: 1px solid var(--gym-border);
         }
 
-        /* Sidebar: superficie propia, separada del contenido */
+        /* Limita el ancho de línea del contenido en pantallas muy anchas,
+           pero deja mucho más aire que el layout "centered" anterior */
+        [data-testid="stMainBlockContainer"] {
+            max-width: 1320px;
+            padding-top: 5.5rem;
+        }
+
+        /* Header superior: ahora hace de "headliner" (logo + nombre + nav) */
+        header[data-testid="stHeader"] {
+            background: var(--gym-surface);
+            border-bottom: 1px solid var(--gym-border);
+            height: auto;
+        }
+        header[data-testid="stHeader"] [data-testid="stToolbar"] {
+            padding: 0.65rem 1.5rem;
+        }
+
+        /* Logo del header: insignia con degradé + nombre de la app al lado */
+        div[data-testid="stHeaderLogoContainer"] {
+            display: flex;
+            align-items: center;
+            gap: 0.7rem;
+            margin-right: 1.2rem;
+        }
+        div[data-testid="stHeaderLogoContainer"]::after {
+            content: "Gym Agent";
+            font-family: 'Inter', sans-serif;
+            font-weight: 800;
+            font-size: 1.2rem;
+            letter-spacing: -0.01em;
+            color: #F5F5F5;
+            white-space: nowrap;
+        }
+        div[data-testid="stHeaderLogo"] {
+            width: 2.5rem;
+            height: 2.5rem;
+            border-radius: 12px;
+            background: linear-gradient(135deg, var(--gym-accent), #FF8A5C);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        div[data-testid="stHeaderLogo"] span[data-testid="stIconMaterial"] {
+            color: #1A0F0A !important;
+            font-size: 1.5rem !important;
+        }
+
+        /* En pantallas angostas, Streamlit repliega la navegación superior
+           a un drawer lateral (mismo testid que un sidebar normal) */
         section[data-testid="stSidebar"] {
             background: var(--gym-surface);
-            border-right: 1px solid var(--gym-border);
-        }
-        [data-testid="stSidebarNavLink"] {
-            border-radius: 10px;
-            transition: background 0.12s ease;
-        }
-        [data-testid="stSidebarNavLink"]:hover {
-            background: rgba(255, 255, 255, 0.05);
         }
         [data-testid="stSidebarNavLink"][aria-current="page"] {
-            background: rgba(255, 90, 54, 0.14) !important;
-            position: relative;
-        }
-        [data-testid="stSidebarNavLink"][aria-current="page"]::before {
-            content: "";
-            position: absolute;
-            left: -0.5rem;
-            top: 0.45rem;
-            bottom: 0.45rem;
-            width: 3px;
-            border-radius: 3px;
-            background: var(--gym-accent);
+            background: rgba(255, 90, 54, 0.16) !important;
         }
         [data-testid="stSidebarNavLink"][aria-current="page"] p {
             color: var(--gym-accent) !important;
             font-weight: 700 !important;
+        }
+
+        /* Navegación superior: links más grandes y con estado activo marcado */
+        nav[data-testid="stTopNav"] {
+            gap: 0.3rem;
+        }
+        a[data-testid="stTopNavLink"] {
+            border-radius: 10px;
+            padding: 0.55rem 1rem !important;
+            transition: background 0.12s ease;
+        }
+        a[data-testid="stTopNavLink"] [data-testid="stMarkdownContainer"] p {
+            font-size: 0.98rem;
+            font-weight: 600;
+        }
+        a[data-testid="stTopNavLink"]:hover {
+            background: rgba(255, 255, 255, 0.06);
+        }
+        a[data-testid="stTopNavLink"][aria-current="page"] {
+            background: rgba(255, 90, 54, 0.16) !important;
+        }
+        a[data-testid="stTopNavLink"][aria-current="page"] [data-testid="stMarkdownContainer"] p {
+            color: var(--gym-accent) !important;
+            font-weight: 700 !important;
+        }
+        a[data-testid="stTopNavLink"][aria-current="page"] span[data-testid="stIconMaterial"] {
+            color: var(--gym-accent) !important;
         }
 
         /* Logo: insignia con degradé, reutilizada en el login, el sidebar y el Inicio */
@@ -280,19 +336,6 @@ def _inject_custom_css():
             margin: 0;
             font-size: 1.5rem;
             font-weight: 800;
-        }
-
-        /* Marca en el sidebar, debajo de la navegación */
-        .gym-agent-sidebar-brand {
-            display: flex;
-            align-items: center;
-            gap: 0.6rem;
-            padding: 0.75rem 0;
-        }
-        .gym-agent-sidebar-brand span.name {
-            font-weight: 800;
-            font-size: 1.05rem;
-            letter-spacing: -0.01em;
         }
 
         .gym-agent-chip {
@@ -1033,14 +1076,11 @@ def _sessions_per_day_df(sessions: list[dict], since: date, until: date) -> pd.D
 
 
 def render_dashboard_tab():
+    _page_header("home", "#FF5A36", "Inicio")
     st.markdown(
-        f"""
-        <div class="gym-agent-header">
-            {_brand_logo_html(large=True)}
-            <h1>Gym Agent</h1>
-        </div>
-        <p class="gym-agent-tagline">Tu entrenador personal con memoria: cargá tus entrenamientos,
-        seguí tu progreso y no te pierdas ni una serie.</p>
+        """
+        <p class="gym-agent-tagline" style="margin-top: -0.8rem;">Tu entrenador personal con memoria:
+        cargá tus entrenamientos, seguí tu progreso y no te pierdas ni una serie.</p>
         """,
         unsafe_allow_html=True,
     )
@@ -1091,17 +1131,11 @@ _PAGES = [
     st.Page(render_goals_tab, title="Objetivos", icon=":material/flag:"),
     st.Page(render_reminders_tab, title="Recordatorios", icon=":material/notifications:"),
 ]
-_current_page = st.navigation(_PAGES, position="sidebar")
 
-with st.sidebar:
-    st.markdown(
-        f"""
-        <div class="gym-agent-sidebar-brand">
-            {_brand_logo_html()}
-            <span class="name">Gym Agent</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+# El nombre "Gym Agent" se agrega al lado del logo vía CSS (::after en
+# stHeaderLogoContainer, en _inject_custom_css) porque st.logo no admite
+# texto junto al ícono.
+st.logo(image=":material/fitness_center:", size="large")
 
+_current_page = st.navigation(_PAGES, position="top")
 _current_page.run()
