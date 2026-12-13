@@ -180,6 +180,25 @@ def _inject_custom_css():
             font-size: 1.05rem;
         }
 
+        /* Insignia circular con ícono, reutilizada en tarjetas de
+           métricas y en los encabezados de Objetivos/Recordatorios */
+        .gym-agent-icon-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 2.1rem;
+            height: 2.1rem;
+            border-radius: 50%;
+            font-size: 1.05rem;
+            flex-shrink: 0;
+        }
+        .gym-agent-item-header {
+            display: flex;
+            align-items: center;
+            gap: 0.65rem;
+            margin-bottom: 0.3rem;
+        }
+
         /* Tarjetas de métricas del dashboard */
         .gym-agent-stat-card {
             background: rgba(255, 255, 255, 0.03);
@@ -187,9 +206,10 @@ def _inject_custom_css():
             border-radius: 14px;
             padding: 1rem 1.1rem;
         }
-        .gym-agent-stat-icon {
-            font-size: 1.3rem;
-            margin-bottom: 0.3rem;
+        .gym-agent-stat-icon-badge {
+            width: 2.3rem;
+            height: 2.3rem;
+            margin-bottom: 0.5rem;
         }
         .gym-agent-stat-value {
             font-size: 1.9rem;
@@ -200,6 +220,13 @@ def _inject_custom_css():
             font-size: 0.8rem;
             color: #9BA3AF;
             margin-top: 0.2rem;
+        }
+        .gym-agent-stat-sparkline {
+            margin-top: 0.5rem;
+            opacity: 0.85;
+        }
+        .gym-agent-stat-sparkline svg {
+            display: block;
         }
         </style>
         """,
@@ -710,7 +737,10 @@ def render_goals_tab():
     for goal in goals:
         with st.container(border=True):
             st.markdown(
-                f"**{goal['exercise']}** {_status_chip(goal['is_active'])}",
+                f'<div class="gym-agent-item-header">'
+                f'{_icon_badge_html("🎯", "#4CC97A")}'
+                f"<span><strong>{goal['exercise']}</strong> {_status_chip(goal['is_active'])}</span>"
+                f"</div>",
                 unsafe_allow_html=True,
             )
             detail = f"{goal['target_reps']} reps"
@@ -746,20 +776,54 @@ def render_reminders_tab():
     for reminder in reminders:
         with st.container(border=True):
             st.markdown(
-                f"**{reminder['message']}** {_status_chip(reminder['is_active'])}",
+                f'<div class="gym-agent-item-header">'
+                f'{_icon_badge_html("⏰", "#B37FEB")}'
+                f"<span><strong>{reminder['message']}</strong> {_status_chip(reminder['is_active'])}</span>"
+                f"</div>",
                 unsafe_allow_html=True,
             )
-            st.caption(f"{_format_schedule(reminder)} · {reminder['category']}")
+            schedule_line = _format_schedule(reminder)
+            if reminder["category"]:
+                schedule_line += f" · {reminder['category']}"
+            st.caption(schedule_line)
 
 
-def _stat_card(col, icon: str, value: str, label: str):
+def _icon_badge_html(icon: str, color: str, extra_class: str = "") -> str:
+    classes = f"gym-agent-icon-badge {extra_class}".strip()
+    return f'<span class="{classes}" style="background:{color}26;color:{color};">{icon}</span>'
+
+
+def _sparkline_svg(values: list[int], color: str) -> str:
+    """Mini gráfico de línea para una tarjeta de métrica. Si no hay
+    actividad en todo el rango, dibuja una línea plana en vez de
+    dividir por cero.
+    """
+    if len(values) < 2:
+        return ""
+    max_value = max(values) or 1
+    step = 100 / (len(values) - 1)
+    points = " ".join(
+        f"{i * step:.1f},{18 - (v / max_value) * 16:.1f}" for i, v in enumerate(values)
+    )
+    return (
+        f'<svg viewBox="0 0 100 20" width="100%" height="24" preserveAspectRatio="none">'
+        f'<polyline points="{points}" fill="none" stroke="{color}" stroke-width="2" '
+        f'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+
+
+def _stat_card(col, icon: str, value: str, label: str, color: str, sparkline: list[int] | None = None):
+    sparkline_html = ""
+    if sparkline is not None:
+        sparkline_html = f'<div class="gym-agent-stat-sparkline">{_sparkline_svg(sparkline, color)}</div>'
     with col:
         st.markdown(
             f"""
             <div class="gym-agent-stat-card">
-                <div class="gym-agent-stat-icon">{icon}</div>
+                {_icon_badge_html(icon, color, "gym-agent-stat-icon-badge")}
                 <div class="gym-agent-stat-value">{value}</div>
                 <div class="gym-agent-stat-label">{label}</div>
+                {sparkline_html}
             </div>
             """,
             unsafe_allow_html=True,
@@ -791,30 +855,29 @@ def render_dashboard_tab():
     )
 
     today = today_in_argentina()
-    since_30d = (today - timedelta(days=30)).isoformat()
-    since_14d = today - timedelta(days=14)
-    since_7d = (today - timedelta(days=7)).isoformat()
+    since_30d_date = today - timedelta(days=29)
 
-    sessions_30d = fetch_sessions(date_from=since_30d)
-    sessions_14d = [s for s in sessions_30d if s["date"] >= since_14d.isoformat()]
-    sessions_7d = [s for s in sessions_30d if s["date"] >= since_7d]
+    sessions_30d = fetch_sessions(date_from=since_30d_date.isoformat())
+    chart_df_30 = _sessions_per_day_df(sessions_30d, since_30d_date, today)
+    sparkline_30 = chart_df_30["Entrenamientos"].tolist()
+    sparkline_7 = sparkline_30[-7:]
+
+    since_7d = (today - timedelta(days=6)).isoformat()
+    days_7d = len({s["date"] for s in sessions_30d if s["date"] >= since_7d})
+    days_30d = len({s["date"] for s in sessions_30d})
 
     active_goals = fetch_exercise_goals(active_only=True)
     active_reminders = fetch_reminders(active_only=True)
 
-    days_7d = len({s["date"] for s in sessions_7d})
-    days_30d = len({s["date"] for s in sessions_30d})
-
     col1, col2, col3, col4 = st.columns(4)
-    _stat_card(col1, "🔥", str(days_7d), "Días entrenados (7 días)")
-    _stat_card(col2, "📅", str(days_30d), "Días entrenados (30 días)")
-    _stat_card(col3, "🎯", str(len(active_goals)), "Objetivos activos")
-    _stat_card(col4, "⏰", str(len(active_reminders)), "Recordatorios activos")
+    _stat_card(col1, "🔥", str(days_7d), "Días entrenados (7 días)", "#FF5A36", sparkline_7)
+    _stat_card(col2, "📅", str(days_30d), "Días entrenados (30 días)", "#4C9CFF", sparkline_30)
+    _stat_card(col3, "🎯", str(len(active_goals)), "Objetivos activos", "#4CC97A")
+    _stat_card(col4, "⏰", str(len(active_reminders)), "Recordatorios activos", "#B37FEB")
 
     st.write("")
     st.markdown("#### Actividad de los últimos 14 días")
-    chart_df = _sessions_per_day_df(sessions_14d, since_14d, today)
-    st.bar_chart(chart_df, height=220)
+    st.bar_chart(chart_df_30.tail(14), height=220)
 
     st.markdown("#### Último entrenamiento")
     if not sessions_30d:
@@ -826,10 +889,7 @@ def render_dashboard_tab():
     else:
         last_date = max(s["date"] for s in sessions_30d)
         last_day_sessions = [s for s in sessions_30d if s["date"] == last_date]
-        exercise_names = ", ".join(sorted({s["exercise"] for s in last_day_sessions}))
-        st.caption(f"{last_date} — {exercise_names}")
-        for session in last_day_sessions:
-            _render_session_card(session, show_exercise=True)
+        _render_sessions_grouped_by_day(last_day_sessions)
 
 
 _PAGES = [
