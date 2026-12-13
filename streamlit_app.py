@@ -13,6 +13,7 @@ cuando los datos ya vienen estructurados de un formulario.
 
 Correr con: streamlit run streamlit_app.py
 """
+import os
 from datetime import date, timedelta
 
 import pandas as pd
@@ -27,7 +28,151 @@ from data.reminders import fetch_reminders
 from date_utils import today_in_argentina
 from tools.exercise_tools import delete_exercise_session, log_exercise, update_exercise_session
 
-st.set_page_config(page_title="Gym Agent", page_icon="🏋️")
+st.set_page_config(page_title="Gym Agent", page_icon="🏋️", layout="centered")
+
+
+def _get_secret(key: str) -> str | None:
+    """Lee 'key' de st.secrets (configurado en Streamlit Community
+    Cloud) o, si no hay secrets.toml, de una variable de entorno (caso
+    de desarrollo local). st.secrets lanza una excepción -- no
+    devuelve None -- cuando no hay ningún secrets.toml, por eso el
+    try/except.
+    """
+    try:
+        if key in st.secrets:
+            return st.secrets[key]
+    except Exception:
+        pass
+    return os.environ.get(key)
+
+
+# data/db.py lee las credenciales de Turso directo de las variables de
+# entorno (para no depender de streamlit); si están en st.secrets (uso
+# en la nube) las copiamos ahí antes de que algo llame a get_connection().
+for _turso_key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"):
+    _turso_value = _get_secret(_turso_key)
+    if _turso_value:
+        os.environ[_turso_key] = _turso_value
+
+
+def _check_password() -> bool:
+    """Gate simple por contraseña única: alcanza para que la app no
+    quede abierta a cualquiera en una URL pública (expone datos
+    personales y puede gastar la cuota de la API de Gemini), sin
+    construir un sistema de usuarios -- sigue siendo una app de una
+    sola persona. Si no hay contraseña configurada (desarrollo local)
+    no pide nada.
+    """
+    expected = _get_secret("APP_PASSWORD")
+    if not expected:
+        return True
+    if st.session_state.get("authenticated"):
+        return True
+
+    st.markdown(
+        """
+        <div class="gym-agent-header">
+            <span class="logo">🏋️</span>
+            <h1>Gym Agent</h1>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    password = st.text_input("Contraseña", type="password")
+    if st.button("Entrar", use_container_width=True):
+        if password == expected:
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Contraseña incorrecta.")
+    return False
+
+
+def _inject_custom_css():
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'Inter', sans-serif;
+        }
+
+        /* Oculta el watermark de Streamlit para que se sienta como app propia */
+        footer { visibility: hidden; }
+        [data-testid="stDecoration"] { display: none; }
+
+        /* Botones: más altos y táctiles, bordes redondeados */
+        .stButton > button {
+            border-radius: 10px;
+            min-height: 2.75rem;
+            font-weight: 600;
+        }
+
+        /* Tabs: más legibles y con más aire, en especial en celular */
+        [data-baseweb="tab-list"] {
+            gap: 4px;
+        }
+        [data-baseweb="tab"] {
+            font-weight: 600;
+            font-size: 0.95rem;
+        }
+
+        /* Tarjetas (st.container(border=True)): más redondeadas y con aire */
+        [data-testid="stVerticalBlockBorderWrapper"] > div > [data-testid="stVerticalBlock"] {
+            gap: 0.5rem;
+        }
+        div[data-testid="stContainer"] {
+            border-radius: 14px;
+        }
+
+        .gym-agent-header {
+            display: flex;
+            align-items: center;
+            gap: 0.9rem;
+            margin-bottom: 0.25rem;
+        }
+        .gym-agent-header .logo {
+            font-size: 2.6rem;
+            line-height: 1;
+        }
+        .gym-agent-header h1 {
+            margin: 0;
+            padding: 0;
+            font-size: 1.9rem;
+            font-weight: 800;
+        }
+        .gym-agent-tagline {
+            color: #9BA3AF;
+            margin: 0 0 1.1rem 0;
+            font-size: 0.95rem;
+        }
+
+        .gym-agent-chip {
+            display: inline-block;
+            padding: 0.15rem 0.6rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+        .gym-agent-chip.active {
+            background: rgba(76, 201, 122, 0.18);
+            color: #4CC97A;
+        }
+        .gym-agent-chip.inactive {
+            background: rgba(155, 163, 175, 0.18);
+            color: #9BA3AF;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+_inject_custom_css()
+
+if not _check_password():
+    st.stop()
 
 # Organiza el dropdown de carga rápida. No restringe nada: por chat
 # seguís pudiendo registrar cualquier ejercicio en texto libre, y
@@ -81,6 +226,15 @@ def get_graph():
 def render_chat():
     st.session_state.setdefault("messages", [])
 
+    if not st.session_state["messages"]:
+        st.info(
+            "👋 Contame qué hiciste en el gimnasio, pedime recomendaciones o fijate "
+            "tu progreso. Por ejemplo:\n\n"
+            "- *\"Hoy hice press banca: 3 series de 10 con 80 kilos.\"*\n"
+            "- *\"¿Cómo vengo con las dominadas este mes?\"*\n"
+            "- *\"Recordame entrenar lunes, miércoles y viernes a las 19:00.\"*"
+        )
+
     for message in st.session_state["messages"]:
         if isinstance(message, HumanMessage):
             st.chat_message("user").write(extract_text(message))
@@ -110,8 +264,21 @@ def render_chat():
     st.rerun()
 
 
+def _sets_editor_df(rows: list[dict]) -> pd.DataFrame:
+    """DataFrame para un data_editor de Peso/Reps. Usa los dtypes 'nullable'
+    de pandas (Float64/Int64) en vez de float/object comunes: así una
+    celda sin valor queda en blanco en vez de mostrar el texto 'None'.
+    """
+    return pd.DataFrame(
+        {
+            "Peso (kg)": pd.array([r.get("Peso (kg)") for r in rows], dtype="Float64"),
+            "Reps": pd.array([r.get("Reps") for r in rows], dtype="Int64"),
+        }
+    )
+
+
 def _empty_sets_editor_df() -> pd.DataFrame:
-    return pd.DataFrame([{"Peso (kg)": None, "Reps": None} for _ in range(3)])
+    return _sets_editor_df([{"Peso (kg)": None, "Reps": None} for _ in range(3)])
 
 
 def _parse_stage_rows(stage_df: pd.DataFrame) -> list[dict]:
@@ -160,7 +327,8 @@ def render_log_workout_tab():
 
     st.caption(
         "Series: una fila por serie. Agregá o sacá filas con los botones de la "
-        "tabla. Dejá 'Peso (kg)' vacío si es un ejercicio sin peso agregado."
+        "tabla. Si es un ejercicio sin peso agregado, dejá 'Peso (kg)' vacío "
+        "(va a decir 'None': significa sin valor, está bien así)."
     )
     sets_df = st.data_editor(
         _empty_sets_editor_df(),
@@ -193,13 +361,13 @@ def render_log_workout_tab():
                     key=f"dropset_serie_{block_id}",
                 )
             with col_remove:
-                if st.button("Quitar", key=f"dropset_remove_{block_id}"):
+                if st.button("Quitar", key=f"dropset_remove_{block_id}", use_container_width=True):
                     st.session_state["log_dropset_blocks"].remove(block_id)
                     st.session_state.pop(f"dropset_serie_{block_id}", None)
                     st.session_state.pop(f"dropset_stages_{block_id}", None)
                     st.rerun()
             stage_df = st.data_editor(
-                pd.DataFrame([{"Peso (kg)": None, "Reps": None}]),
+                _sets_editor_df([{"Peso (kg)": None, "Reps": None}]),
                 num_rows="dynamic",
                 use_container_width=True,
                 key=f"dropset_stages_{block_id}",
@@ -210,14 +378,14 @@ def render_log_workout_tab():
             )
             dropset_entries.append((serie_num, stage_df))
 
-    if st.button("+ Agregar dropset"):
+    if st.button("+ Agregar dropset", use_container_width=True):
         st.session_state.setdefault("log_dropset_block_next_id", 0)
         new_id = st.session_state["log_dropset_block_next_id"]
         st.session_state["log_dropset_block_next_id"] += 1
         st.session_state["log_dropset_blocks"].append(new_id)
         st.rerun()
 
-    if not st.button("Guardar entrenamiento", type="primary"):
+    if not st.button("Guardar entrenamiento", type="primary", use_container_width=True):
         return
 
     if not exercise_name or not exercise_name.strip():
@@ -279,6 +447,24 @@ def _rows_with_serie_labels(sets: list[dict]) -> list[dict]:
             }
         )
     return rows
+
+
+def _labeled_rows_df(labeled_rows: list[dict]) -> pd.DataFrame:
+    """Tabla de solo lectura del Historial. Arma Peso/Reps como texto propio
+    (en vez de delegar en NumberColumn) porque esta versión de Streamlit
+    muestra el texto "None" para celdas numéricas vacías; acá controlamos
+    nosotros el placeholder ("—") para que se vea prolijo.
+    """
+    return pd.DataFrame(
+        {
+            "Serie": [r["Serie"] for r in labeled_rows],
+            "Escalón": [r["Escalón"] for r in labeled_rows],
+            "Peso (kg)": [
+                "—" if r["Peso (kg)"] is None else f"{r['Peso (kg)']:g}" for r in labeled_rows
+            ],
+            "Reps": ["—" if r["Reps"] is None else str(r["Reps"]) for r in labeled_rows],
+        }
+    )
 
 
 def render_history_tab():
@@ -377,18 +563,18 @@ def _render_session_card(session: dict, show_exercise: bool):
 
     with st.container(border=True):
         st.markdown(f"**{header}**")
-        st.dataframe(labeled_rows, use_container_width=True, hide_index=True)
+        st.dataframe(_labeled_rows_df(labeled_rows), use_container_width=True, hide_index=True)
 
         if st.session_state.get(confirm_key):
             st.warning("¿Seguro que querés borrar este registro? No se puede deshacer.")
             col_yes, col_no = st.columns(2)
             with col_yes:
-                if st.button("Sí, borrar", key=f"history_confirm_yes_{session_id}", type="primary"):
+                if st.button("Sí, borrar", key=f"history_confirm_yes_{session_id}", type="primary", use_container_width=True):
                     delete_exercise_session.invoke({"session_id": session_id})
                     st.session_state.pop(confirm_key, None)
                     st.rerun()
             with col_no:
-                if st.button("Cancelar", key=f"history_confirm_no_{session_id}"):
+                if st.button("Cancelar", key=f"history_confirm_no_{session_id}", use_container_width=True):
                     st.session_state.pop(confirm_key, None)
                     st.rerun()
             return
@@ -404,11 +590,11 @@ def _render_session_card(session: dict, show_exercise: bool):
                     "Esta serie es un dropset: para editarla, borrala y "
                     "volvé a cargarla desde 'Cargar rutina'."
                 )
-            elif st.button("✏️ Editar", key=f"history_edit_{session_id}"):
+            elif st.button("✏️ Editar", key=f"history_edit_{session_id}", use_container_width=True):
                 st.session_state[editing_key] = True
                 st.rerun()
         with col_delete:
-            if st.button("🗑️ Borrar", key=f"history_delete_{session_id}"):
+            if st.button("🗑️ Borrar", key=f"history_delete_{session_id}", use_container_width=True):
                 st.session_state[confirm_key] = True
                 st.rerun()
 
@@ -425,7 +611,7 @@ def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_k
         key=f"history_edit_date_{session_id}",
     )
     edited_df = st.data_editor(
-        pd.DataFrame([{"Peso (kg)": r["Peso (kg)"], "Reps": r["Reps"]} for r in labeled_rows]),
+        _sets_editor_df(labeled_rows),
         num_rows="dynamic",
         use_container_width=True,
         key=f"history_edit_sets_{session_id}",
@@ -437,7 +623,7 @@ def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_k
 
     col_save, col_cancel = st.columns(2)
     with col_save:
-        if st.button("Guardar cambios", key=f"history_save_{session_id}", type="primary"):
+        if st.button("Guardar cambios", key=f"history_save_{session_id}", type="primary", use_container_width=True):
             if not exercise_name or not exercise_name.strip():
                 st.error("El ejercicio no puede quedar vacío.")
                 return
@@ -459,33 +645,81 @@ def _render_session_edit_form(session: dict, labeled_rows: list[dict], editing_k
             st.session_state.pop(editing_key, None)
             st.rerun()
     with col_cancel:
-        if st.button("Cancelar", key=f"history_cancel_{session_id}"):
+        if st.button("Cancelar", key=f"history_cancel_{session_id}", use_container_width=True):
             st.session_state.pop(editing_key, None)
             st.rerun()
+
+
+def _status_chip(is_active: bool) -> str:
+    cls = "active" if is_active else "inactive"
+    label = "Activo" if is_active else "Inactivo"
+    return f"<span class='gym-agent-chip {cls}'>{label}</span>"
 
 
 def render_goals_tab():
     goals = fetch_exercise_goals(active_only=False)
     if not goals:
-        st.info("No hay objetivos.")
+        st.info(
+            "🎯 Todavía no tenés objetivos cargados. Pedíselo al chat, por ejemplo: "
+            "*\"Quiero hacer 10 dominadas para marzo.\"*"
+        )
         return
-    st.dataframe(goals, use_container_width=True, hide_index=True)
+
+    for goal in goals:
+        with st.container(border=True):
+            st.markdown(
+                f"**{goal['exercise']}** {_status_chip(goal['is_active'])}",
+                unsafe_allow_html=True,
+            )
+            detail = f"{goal['target_reps']} reps"
+            if goal["target_weight_kg"] is not None:
+                detail += f" con {goal['target_weight_kg']} kg"
+            else:
+                detail += " con tu propio peso corporal"
+            if goal["target_date"]:
+                detail += f" · objetivo para el {goal['target_date']}"
+            st.caption(detail)
+
+
+_WEEKDAY_ABBR = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+
+
+def _format_schedule(reminder: dict) -> str:
+    if reminder["recurrence_type"] == "daily":
+        return f"Todos los días a las {reminder['time']}"
+    days = ", ".join(_WEEKDAY_ABBR[d] for d in reminder["weekdays"])
+    return f"{days} a las {reminder['time']}"
 
 
 def render_reminders_tab():
     reminders = fetch_reminders(active_only=False)
     if not reminders:
-        st.info("No hay recordatorios.")
+        st.info(
+            "⏰ Todavía no tenés recordatorios. Pedíselo al chat, por ejemplo: "
+            "*\"Recordame entrenar lunes, miércoles y viernes a las 19:00.\"*"
+        )
         return
 
-    rows = [
-        {**r, "weekdays": ",".join(map(str, r["weekdays"])) if r["weekdays"] else None}
-        for r in reminders
-    ]
-    st.dataframe(rows, use_container_width=True, hide_index=True)
+    for reminder in reminders:
+        with st.container(border=True):
+            st.markdown(
+                f"**{reminder['message']}** {_status_chip(reminder['is_active'])}",
+                unsafe_allow_html=True,
+            )
+            st.caption(f"{_format_schedule(reminder)} · {reminder['category']}")
 
 
-st.title("🏋️ Gym Agent")
+st.markdown(
+    """
+    <div class="gym-agent-header">
+        <span class="logo">🏋️</span>
+        <h1>Gym Agent</h1>
+    </div>
+    <p class="gym-agent-tagline">Tu entrenador personal con memoria: cargá tus entrenamientos,
+    seguí tu progreso y no te pierdas ni una serie.</p>
+    """,
+    unsafe_allow_html=True,
+)
 
 tab_chat, tab_log, tab_history, tab_goals, tab_reminders = st.tabs(
     ["💬 Chat", "🏋️ Cargar rutina", "📊 Historial", "🎯 Objetivos", "⏰ Recordatorios"]
